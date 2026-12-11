@@ -82,12 +82,37 @@ class Harness:
 
     # ------------------------------------------------------------ plugins
 
+    def _load_disabled_plugins(self):
+        """Plugin names to skip, read from state/disabled_plugins.txt.
+
+        Instance-specific and gitignored: lets one deployment disable a plugin
+        (e.g. 'terminal') without affecting everyone else's checkout.
+        One plugin name per line; blank lines and lines starting with '#' are ignored.
+        """
+        disabled = set()
+        path = os.path.join(HERE, "state", "disabled_plugins.txt")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#"):
+                        disabled.add(line)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            print(f"[harness] could not read {path}:\n{traceback.format_exc()}")
+        return disabled
+
     def load_plugins(self):
         api = PluginAPI(self)
+        disabled = self._load_disabled_plugins()
         for fname in sorted(os.listdir(PLUGINS_DIR)):
             if not fname.endswith(".py") or fname.startswith("_") or fname == "base.py":
                 continue
             name = fname[:-3]
+            if name in disabled:
+                print(f"[harness] skipping disabled plugin: {name}")
+                continue
             path = os.path.join(PLUGINS_DIR, fname)
             spec = importlib.util.spec_from_file_location(f"tron_plugins.{name}", path)
             mod = importlib.util.module_from_spec(spec)
