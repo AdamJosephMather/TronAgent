@@ -22,15 +22,23 @@ import sys
 import traceback
 
 DEFAULT_TIME_LIMIT = 30
-_CODE_FENCE_RE = re.compile(r"```python\s*\n(.*?)```", re.DOTALL)
-_ANY_FENCE_RE = re.compile(r"```\s*\n(.*?)```", re.DOTALL)
+# Fault-tolerant fence matching:
+# - python fence: case-insensitive language tag, and an UNCLOSED block is
+#   accepted (capture to end of response) so a response truncated mid-code
+#   still yields its code instead of vanishing.
+# - generic fence: still requires a closing ``` (an unclosed bare fence in
+#   prose is more likely decoration than code).
+_CODE_FENCE_RE = re.compile(r"```[ \t]*python[ \t]*\r?\n(.*?)(?:```|\Z)", re.DOTALL | re.IGNORECASE)
+_ANY_FENCE_RE = re.compile(r"```[^\n]*\r?\n(.*?)```", re.DOTALL)
 _TIME_LIMIT_RE = re.compile(r"^\s*TIME_LIMIT\s*=\s*(\d+)\s*$")
 
 
 def extract_python(raw_response: str):
     """Pull the single fenced python block out of a raw response.
 
-    Returns None if the model emitted no code (end of turn).
+    Returns None if the model emitted no code (end of turn). Tolerates
+    ```Python / ```py-style tag casing and an unclosed closing fence
+    (truncated responses).
     """
     m = _CODE_FENCE_RE.search(raw_response) or _ANY_FENCE_RE.search(raw_response)
     return m.group(1).strip() if m else None

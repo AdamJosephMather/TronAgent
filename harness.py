@@ -204,6 +204,12 @@ class Harness:
 
                 code = sandbox.extract_python(raw)
                 if code is None:
+                    # Model finished the turn (or broke the output contract).
+                    # Either way, leave a trace in the event log so a silent
+                    # turn-end is never invisible. Logged as t='model_raw',
+                    # which is NOT part of the model's context.
+                    self.session.log_model_raw(raw)
+                    print(f"[harness] turn ended with no python block (raw {len(raw)} chars); logged as model_raw")
                     return  # model finished the turn
 
                 code, time_limit = sandbox.extract_time_limit(code)
@@ -229,11 +235,11 @@ class Harness:
             batch = self.message_queue.get()
             if batch[0] is None:  # shutdown sentinel
                 break
-            self.message_queue.put(batch)  # put it back, drain below
-            batch = self.drain_queue()
-            if not batch:
-                continue
             try:
+                self.message_queue.put(batch)  # put it back, drain below
+                batch = self.drain_queue()
+                if not batch:
+                    continue
                 self.run_model_turns()
             except Exception:
                 self.session.add("system", {"error": traceback.format_exc()})

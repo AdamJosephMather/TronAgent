@@ -27,8 +27,19 @@ class Session:
     def _append(self, record: dict):
         if not self._path:
             return
-        with open(self._path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
+        # OneDrive (or antivirus) can hold a brief lock on the file; retry a
+        # few times before giving up rather than losing the record / crashing
+        # the harness mid-turn.
+        last_err = None
+        for _ in range(5):
+            try:
+                with open(self._path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(record) + "\n")
+                return
+            except OSError as e:
+                last_err = e
+                time.sleep(0.5)
+        raise last_err
 
     def _load(self):
         with open(self._path, "r", encoding="utf-8") as f:
@@ -106,3 +117,19 @@ class Session:
 
     def is_evicted(self, msg_id: str) -> bool:
         return str(msg_id) in self._evicted
+
+    # ------------------------------------------------- non-context logging
+
+    def log_model_raw(self, raw: str):
+        """Record a model response that produced no executable code.
+
+        Written to the event log with t='model_raw', which _load() ignores:
+        it is a diagnostic trace only and deliberately never re-enters the
+        model's context. Keeps silent turn-ends (e.g. the model replied in
+        prose instead of a python block) from being invisible.
+        """
+        self._append({
+            "t": "model_raw",
+            "sent_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "content": raw,
+        })
