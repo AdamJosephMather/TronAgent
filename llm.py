@@ -12,6 +12,13 @@ if not MODEL:
 INPUT_COST_PER_MTOK = 0.10
 OUTPUT_COST_PER_MTOK = 0.40
 
+# Hard ceiling on a single completion. The OpenAI SDK default is 600s;
+# without this a hung upstream request blocks the single-threaded message
+# loop and looks exactly like 'Tron ignored my message'.
+# Overridable via env for slower reasoning models.
+LLM_TIMEOUT_SECONDS = int(os.environ.get('TRON_LLM_TIMEOUT', '180'))
+LLM_MAX_RETRIES = int(os.environ.get('TRON_LLM_MAX_RETRIES', '2'))
+
 
 def complete(prompt) -> str:
     """Send the full prompt, return the raw model response text.
@@ -25,7 +32,9 @@ def complete(prompt) -> str:
     if not api_key:
         raise RuntimeError("OPENROUTER_API_KEY is not set")
 
-    client = OpenAI(base_url=BASE_URL, api_key=api_key)
+    client = OpenAI(base_url=BASE_URL, api_key=api_key,
+                   timeout=LLM_TIMEOUT_SECONDS,
+                   max_retries=LLM_MAX_RETRIES)
     resp = client.chat.completions.create(
         model=MODEL,
         messages=[{"role": "user", "content": prompt}],
