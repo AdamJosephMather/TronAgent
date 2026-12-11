@@ -17,8 +17,16 @@ import threading
 import time
 
 import requests
+from pathlib import Path
+import sys
 
-_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from pluginhelpers import pluginsecrets
+
+_TOKEN = pluginsecrets.TELEGRAM_BOT_TOKEN
 _API_BASE = f"https://api.telegram.org/bot{_TOKEN}" if _TOKEN else None
 
 _callback = None
@@ -130,7 +138,7 @@ def say(text: str, chat_id: int = None) -> str:
     "ERROR: ..." string.
     """
     if not _TOKEN:
-        return "ERROR: telegram plugin is not configured (TELEGRAM_BOT_TOKEN unset)"
+        return "ERROR: telegram plugin is not configured (TELEGRAM_BOT_TOKEN unset in secrets.py)"
     target = chat_id if chat_id is not None else _current_chat()
     if target is None:
         return "ERROR: no known chat yet; nobody has messaged the bot"

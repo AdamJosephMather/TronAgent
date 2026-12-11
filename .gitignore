@@ -1,4 +1,6 @@
-secrets.py
+tronsecrets.py
+pluginsecrets.py
 memory/
 state/
 __pycache__/
+secrets.py

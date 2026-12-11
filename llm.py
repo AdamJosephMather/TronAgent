@@ -1,10 +1,10 @@
 """Model adapter. OpenRouter (OpenAI-compatible chat completions)."""
 
 import os
-import secrets
+import tronsecrets
 
 BASE_URL = "https://openrouter.ai/api/v1"
-MODEL = secrets.MODEL
+MODEL = tronsecrets.MODEL
 if not MODEL:
     MODEL = "~deepseek/deepseek-flash-latest"
 
@@ -17,7 +17,7 @@ def complete(prompt: str) -> str:
     """Send the full prompt, return the raw model response text."""
     from openai import OpenAI  # imported lazily so tests don't need it
 
-    api_key = secrets.OPENROUTER_API_KEY
+    api_key = tronsecrets.OPENROUTER_API_KEY
     if not api_key:
         raise RuntimeError("OPENROUTER_API_KEY is not set")
 
