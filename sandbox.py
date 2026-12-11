@@ -1,0 +1,150 @@
+"""Runs the model's python in a subprocess with a time limit.
+
+IPC: the model's code calls read()/done_with()/plugin.method(), which put a
+request on `request_q` and block on `response_q`. The harness process answers
+via the `on_request(op, *args)` callback (runs in a supervisor thread here),
+and the worker's final {output, hit_time_limit} dict comes back on `result_q`.
+
+Plugins are injected as proxy objects: any attribute access + call on e.g.
+`terminal` becomes a ("call", "terminal", "say", args, kwargs) request. The
+plugin itself decides how to route (channels, threads, ...).
+
+Time limit: default 30s. If the model's first line is `TIME_LIMIT = <n>`,
+we strip it and use n seconds instead.
+"""
+
+import io
+import multiprocessing
+import queue
+import re
+import traceback
+
+DEFAULT_TIME_LIMIT = 30
+_CODE_FENCE_RE = re.compile(r"```python\s*\n(.*?)```", re.DOTALL)
+_ANY_FENCE_RE = re.compile(r"```\s*\n(.*?)```", re.DOTALL)
+_TIME_LIMIT_RE = re.compile(r"^\s*TIME_LIMIT\s*=\s*(\d+)\s*$")
+
+
+def extract_python(raw_response: str):
+    """Pull the single fenced python block out of a raw response.
+
+    Returns None if the model emitted no code (end of turn).
+    """
+    m = _CODE_FENCE_RE.search(raw_response) or _ANY_FENCE_RE.search(raw_response)
+    return m.group(1).strip() if m else None
+
+
+def extract_time_limit(code: str) -> tuple[str, int]:
+    """Strip a leading `TIME_LIMIT = n` line. Returns (code, seconds)."""
+    lines = code.splitlines()
+    if lines:
+        m = _TIME_LIMIT_RE.match(lines[0])
+        if m:
+            return "\n".join(lines[1:]).lstrip("\n"), int(m.group(1))
+    return code, DEFAULT_TIME_LIMIT
+
+
+# ---------------------------------------------------------------- worker side
+
+class _PluginProxy:
+    """Stands in for a harness plugin inside the model's process.
+
+    Any method call is forwarded to the harness over the request queue and
+    the harness-side result is returned. Plugins own their own routing
+    (e.g. a discord plugin's say() picks the channel).
+    """
+
+    def __init__(self, name, request_q, response_q):
+        self.__dict__["_name"] = name
+        self.__dict__["_request_q"] = request_q
+        self.__dict__["_response_q"] = response_q
+
+    def __getattr__(self, method):
+        def call(*args, **kwargs):
+            self._request_q.put(("call", (self._name, method, args, kwargs)))
+            return self._response_q.get()
+        return call
+
+
+def _worker(code: str, plugin_names, request_q, response_q, result_q):
+    """Top-level so Windows `spawn` can pickle it. Runs the model's code."""
+
+    def _call(req):
+        request_q.put(req)
+        return response_q.get()
+
+    def read(msg_id):
+        return _call(("read", (msg_id,)))
+
+    def done_with(ids):
+        return _call(("done_with", (ids,)))
+
+    namespace = {"read": read, "done_with": done_with}
+    for name in plugin_names:
+        namespace[name] = _PluginProxy(name, request_q, response_q)
+
+    buf = io.StringIO()
+    error = None
+    import contextlib
+    try:
+        with contextlib.redirect_stdout(buf):
+            exec(code, namespace)
+    except BaseException:
+        error = traceback.format_exc()
+
+    result_q.put({"output": buf.getvalue(), "error": error})
+
+
+# --------------------------------------------------------------- parent side
+
+def run(code: str, on_request, time_limit: int = DEFAULT_TIME_LIMIT, plugin_names=()) -> dict:
+    """Execute `code` in a fresh subprocess. Blocks up to `time_limit` seconds.
+
+    on_request(op, *args) -> result: called in a supervisor thread for every
+    read/done_with/plugin call the model's code makes.
+
+    Returns {"output": str, "error": str|None, "hit_time_limit": bool}.
+    """
+    ctx = multiprocessing.get_context("spawn")
+    request_q, response_q, result_q = ctx.Queue(), ctx.Queue(), ctx.Queue()
+    proc = ctx.Process(
+        target=_worker,
+        args=(code, list(plugin_names), request_q, response_q, result_q),
+        daemon=True,
+    )
+
+    def supervise():
+        while True:
+            req = request_q.get()
+            if req is None:  # sentinel: worker is done, stop the thread
+                return
+            op, args = req
+            try:
+                response_q.put(on_request(op, *args))
+            except Exception:
+                response_q.put("ERROR: " + traceback.format_exc())
+
+    import threading
+    try:
+        proc.start()
+        threading.Thread(target=supervise, daemon=True).start()
+
+        proc.join(time_limit)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(2)
+            return {"output": "", "error": None, "hit_time_limit": True}
+
+        try:
+            result = result_q.get(timeout=2)
+        except queue.Empty:
+            result = {"output": "", "error": "worker exited without producing a result", "hit_time_limit": False}
+        return {**result, "hit_time_limit": False}
+    finally:
+        try:
+            request_q.put(None)
+        except Exception:
+            pass
+        if proc.is_alive():
+            proc.terminate()
+        proc.close()

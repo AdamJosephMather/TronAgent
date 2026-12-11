@@ -1,0 +1,166 @@
+"""Tron harness: the main loop.
+
+- Loads plugins from tron/plugins/ (each may define harnessStartup(api) and deliver(text)).
+- Consumes plugin messages off a queue, assigns immutable ids, builds the prompt,
+  calls the model, runs any python it emits in a sandboxed subprocess, and repeats
+  until the model emits no code.
+
+Run:  python tron/harness.py   (needs OPENROUTER_API_KEY set)
+"""
+
+import importlib.util
+import json
+import os
+import queue
+import sys
+import threading
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import context as context_mod  # noqa: E402
+import llm  # noqa: E402
+import sandbox  # noqa: E402
+from session import Session  # noqa: E402
+
+MAX_MODEL_TURNS = 64  # safety valve against infinite python loops
+PLUGINS_DIR = os.path.join(HERE, "plugins")
+STATE_DIR = os.path.join(HERE, "state")
+SESSION_FILE = os.path.join(STATE_DIR, "session.jsonl")
+
+
+class PluginAPI:
+    """What plugins get at startup."""
+
+    def __init__(self, harness):
+        self._harness = harness
+
+    def insert_plugin_msg(self, plugin: str, text: str):
+        """Inbound: plugin -> Tron."""
+        self._harness.message_queue.put((plugin, text))
+
+    def shutdown(self):
+        self._harness.shutdown_event.set()
+        self._harness.message_queue.put((None, None))
+
+
+class Harness:
+    def __init__(self, session_path: str = SESSION_FILE):
+        os.makedirs(os.path.dirname(session_path), exist_ok=True)
+        self.session = Session(session_path)
+        if self.session.get("0") is not None:
+            print(f"[harness] resumed session with {len(self.session._messages)} stored message(s)")
+        self.message_queue = queue.Queue()
+        self.shutdown_event = threading.Event()
+        self.plugins = {}  # name -> module
+        self.debug = os.environ.get("TRON_DEBUG") == "1"
+
+    # ------------------------------------------------------------ plugins
+
+    def load_plugins(self):
+        api = PluginAPI(self)
+        for fname in sorted(os.listdir(PLUGINS_DIR)):
+            if not fname.endswith(".py") or fname.startswith("_") or fname == "base.py":
+                continue
+            name = fname[:-3]
+            path = os.path.join(PLUGINS_DIR, fname)
+            spec = importlib.util.spec_from_file_location(f"tron_plugins.{name}", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            self.plugins[name] = mod
+            if hasattr(mod, "harnessStartup"):
+                try:
+                    mod.harnessStartup(api)
+                except Exception:
+                    print(f"[harness] plugin {name} failed to start:\n{traceback.format_exc()}")
+            print(f"[harness] loaded plugin: {name}")
+
+    # ------------------------------------------------------- sandbox tools
+
+    def handle_sandbox_request(self, op: str, *args):
+        """Called by the sandbox supervisor thread for read/done_with/say."""
+        if op == "read":
+            msg = self.session.get(args[0])
+            return json.dumps(msg["content"]) if msg else f"ERROR: no message id {args[0]}"
+        if op == "done_with":
+            evicted, unknown = self.session.evict(args[0])
+            return f"compacted {evicted}" + (f" (unknown ids: {unknown})" if unknown else "")
+        if op == "call":
+            plugin_name, method, args, kwargs = args
+            mod = self.plugins.get(plugin_name)
+            if mod is None:
+                return f"ERROR: no such plugin '{plugin_name}'. Loaded: {list(self.plugins)}"
+            from context import plugin_fns
+            fn = plugin_fns(mod).get(method)
+            if fn is None:
+                return f"ERROR: plugin '{plugin_name}' has no method '{method}'"
+            try:
+                return fn(*args, **kwargs)
+            except Exception:
+                return "ERROR: " + traceback.format_exc()
+        return f"ERROR: unknown op {op}"
+
+    # ----------------------------------------------------------- main loop
+
+    def drain_queue(self) -> list:
+        """Pull every currently-pending plugin message into the session."""
+        batch = []
+        while True:
+            try:
+                plugin, text = self.message_queue.get_nowait()
+            except queue.Empty:
+                return batch
+            if plugin is None:  # shutdown sentinel
+                self.shutdown_event.set()
+                return batch
+            msg_id = self.session.add(f"plugins/{plugin}", text)
+            batch.append(msg_id)
+
+    def run_model_turns(self):
+        for turn in range(MAX_MODEL_TURNS):
+            prompt = context_mod.build(self.session, self.plugins)
+            if self.debug:
+                print(f"\n[debug turn {turn}]\n{prompt}\n[/debug]\n")
+            raw = llm.complete(prompt)
+            if self.debug:
+                print(f"[debug model]\n{raw}\n[/debug]")
+
+            code = sandbox.extract_python(raw)
+            if code is None:
+                return  # model finished the turn
+
+            code, time_limit = sandbox.extract_time_limit(code)
+            self.session.add("model", {"python_code": code})
+            result = sandbox.run(code, self.handle_sandbox_request, time_limit, plugin_names=list(self.plugins))
+            self.session.add(
+                "system",
+                {
+                    "python_output": result["output"],
+                    "error": result["error"],
+                    "hit_time_limit": result["hit_time_limit"],
+                },
+            )
+        print("[harness] hit MAX_MODEL_TURNS, ending turn")
+
+    def run(self):
+        self.load_plugins()
+        print("[harness] ready. Type messages to talk to Tron.")
+        while not self.shutdown_event.is_set():
+            batch = self.message_queue.get()
+            if batch[0] is None:  # shutdown sentinel
+                break
+            self.message_queue.put(batch)  # put it back, drain below
+            batch = self.drain_queue()
+            if not batch:
+                continue
+            try:
+                self.run_model_turns()
+            except Exception:
+                self.session.add("system", {"error": traceback.format_exc()})
+                print(f"[harness] turn failed:\n{traceback.format_exc()}")
+        print("[harness] shutting down")
+
+
+if __name__ == "__main__":
+    Harness().run()
