@@ -15,8 +15,10 @@ we strip it and use n seconds instead.
 
 import io
 import multiprocessing
+import os
 import queue
 import re
+import sys
 import traceback
 
 DEFAULT_TIME_LIMIT = 30
@@ -164,3 +166,27 @@ def run(code: str, on_request, time_limit: int = DEFAULT_TIME_LIMIT, plugin_name
         if proc.is_alive():
             proc.terminate()
         proc.close()
+
+
+# ------------------------------------------------------------- windowless spawn
+
+def _prefer_windowless_children():
+    """On Windows, spawn model-code subprocesses with pythonw.exe (if present)
+    so each turn does not flash a console window.
+
+    The console is purely cosmetic here: the worker captures its own stdout and
+    talks to the parent over multiprocessing pipes, never the console. pythonw
+    simply means "no console window" while behaving identically otherwise.
+    """
+    if os.name != "nt":
+        return
+    try:
+        exe = sys.executable or ""
+        cand = os.path.join(os.path.dirname(exe), "pythonw.exe") if exe else ""
+        if cand and os.path.exists(cand):
+            multiprocessing.set_executable(cand)
+    except Exception:
+        pass
+
+
+_prefer_windowless_children()
