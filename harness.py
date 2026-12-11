@@ -25,6 +25,7 @@ import sandbox  # noqa: E402
 from session import Session  # noqa: E402
 
 MAX_MODEL_TURNS = 64  # safety valve against infinite python loops
+MAX_FORMAT_RETRIES = 2
 PLUGINS_DIR = os.path.join(HERE, "plugins")
 STATE_DIR = os.path.join(HERE, "state")
 SESSION_FILE = os.path.join(STATE_DIR, "session.jsonl")
@@ -189,20 +190,37 @@ class Harness:
             batch.append(msg_id)
 
     def run_model_turns(self):
+        format_failures = 0
         try:
             for turn in range(MAX_MODEL_TURNS):
                 # Pick up any messages that arrived while we were thinking or
                 # running, so they're seen on the very next model turn.
                 self.drain_queue()
-                prompt = context_mod.build(self.session, self.plugins)
+                prompt = context_mod.build_messages(self.session, self.plugins)
                 if self.debug:
-                    print(f"\n[debug turn {turn}]\n{context_mod.prompt_text(prompt)}\n[/debug]\n")
+                    print(f"\n[debug turn {turn}]\n{json.dumps(prompt, ensure_ascii=False)}\n[/debug]\n")
                 self.set_state("thinking")
                 raw = llm.complete(prompt)
                 if self.debug:
                     print(f"[debug model]\n{raw}\n[/debug]")
 
                 code = sandbox.extract_python(raw)
+                if code is None and sandbox.has_tool_call_markup(raw):
+                    self.session.log_model_raw(raw)
+                    format_failures += 1
+                    error = (
+                        "Output format error: native tool-call markup is unsupported. "
+                        "Nothing in that response was executed. Reissue the intended action "
+                        "as exactly one Markdown fenced ```python block. Call plugin methods "
+                        "directly inside Python; do not emit DSML, XML, or JSON tool calls."
+                    )
+                    if format_failures > MAX_FORMAT_RETRIES:
+                        self.session.add("system", {"error": error + " Format retry limit reached."})
+                        raise RuntimeError("Model repeatedly emitted unsupported tool-call markup")
+                    self.session.add("system", {"error": error})
+                    print("[harness] unsupported tool-call markup; requesting a Python block")
+                    continue
+
                 if code is None:
                     # Model finished the turn (or broke the output contract).
                     # Either way, leave a trace in the event log so a silent
@@ -212,6 +230,7 @@ class Harness:
                     print(f"[harness] turn ended with no python block (raw {len(raw)} chars); logged as model_raw")
                     return  # model finished the turn
 
+                format_failures = 0
                 code, time_limit = sandbox.extract_time_limit(code)
                 self.session.add("model", {"python_code": code})
                 self.set_state("running")

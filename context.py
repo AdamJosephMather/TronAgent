@@ -98,9 +98,12 @@ def _system_prompt(plugins: dict) -> str:
     return f"""You are Tron, a personal coding/automation agent. Messages arrive from plugins; you act by emitting python.
 
 OUTPUT CONTRACT:
-- Every reply must be exactly one fenced ```python block. It is executed directly, nothing else in your reply is.
-- Prose outside the block is private reasoning. It is never shown to anyone.
-- Finish a turn by replying with NO python block at all.
+- To act, reply with exactly one Markdown fenced ```python block containing executable Python.
+  It is executed directly. Call the functions and plugin objects below inside that Python.
+- This is a text-only execution protocol. No native tools are registered. Never emit
+  tool-call markup (including DSML), XML, or JSON tool calls instead of a Python fence.
+- To finish when no actions remain, reply with plain text and NO code block or tool call.
+  Text outside a Python block is never shown to the user; send user-facing replies via plugins.
 - The python may start with `TIME_LIMIT = <seconds>` to run longer than the default 30s. That line is stripped before execution.
 
 INSIDE YOUR PYTHON YOU HAVE:
@@ -153,3 +156,17 @@ def build(session: Session, plugins: dict) -> list:
 def prompt_text(parts: list) -> str:
     """Just the text of a built prompt (for debug printing and tests)."""
     return "\n".join(p["text"] for p in parts if p["type"] == "text")
+
+
+def build_messages(session: Session, plugins: dict) -> list:
+    """Put the execution contract in a real system role, retaining image parts.
+
+    build() keeps the flat prompt available for diagnostics and existing callers.
+    Its first part is always the harness instructions; subsequent parts are the
+    session transcript and token/cost tail.
+    """
+    parts = build(session, plugins)
+    return [
+        {"role": "system", "content": parts[0]["text"]},
+        {"role": "user", "content": parts[1:] or "No incoming messages."},
+    ]

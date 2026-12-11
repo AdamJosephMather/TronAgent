@@ -23,8 +23,9 @@ LLM_MAX_RETRIES = int(os.environ.get('TRON_LLM_MAX_RETRIES', '2'))
 def complete(prompt) -> str:
     """Send the full prompt, return the raw model response text.
 
-    prompt may be a plain string or an OpenAI content-parts list (text +
-    image_url parts, as built by context.build) for multimodal prompts.
+    prompt is normally a chat messages list from context.build_messages(),
+    with instructions in the system role. Plain strings and content-parts
+    lists remain supported for standalone callers.
     """
     from openai import OpenAI  # imported lazily so tests don't need it
 
@@ -35,9 +36,12 @@ def complete(prompt) -> str:
     client = OpenAI(base_url=BASE_URL, api_key=api_key,
                    timeout=LLM_TIMEOUT_SECONDS,
                    max_retries=LLM_MAX_RETRIES)
+    messages = prompt
+    if isinstance(prompt, str) or (prompt and "type" in prompt[0]):
+        messages = [{"role": "user", "content": prompt}]
     resp = client.chat.completions.create(
         model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
+        messages=messages,
     )
     return resp.choices[0].message.content or ""
 

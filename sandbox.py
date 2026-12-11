@@ -33,6 +33,14 @@ _ANY_FENCE_RE = re.compile(r"```[^\n]*\r?\n(.*?)```", re.DOTALL)
 _TIME_LIMIT_RE = re.compile(r"^\s*TIME_LIMIT\s*=\s*(\d+)\s*$")
 
 
+def has_tool_call_markup(raw_response: str) -> bool:
+    """Recognize leaked tool protocols so they cannot silently end a turn."""
+    return bool(re.search(
+        r"<\s*(?:｜DSML｜|tool_call\b|function_call\b)|\"tool_calls\"\s*:",
+        raw_response, re.IGNORECASE,
+    ))
+
+
 def extract_python(raw_response: str):
     """Pull the single fenced python block out of a raw response.
 
