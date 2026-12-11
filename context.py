@@ -1,5 +1,11 @@
-"""Builds the model prompt: system block + active messages + token/cost tail."""
+"""Builds the model prompt: system block + active messages + token/cost tail.
 
+build() returns an OpenAI-style content-parts list: text parts for messages
+and image_url parts (base64 data URLs) for image messages, so vision models
+actually see the pixels. Use prompt_text() when you just want the text.
+"""
+
+import base64
 import json
 import os
 
@@ -21,11 +27,35 @@ def _read_global_memory() -> str:
 def _render(msg: dict) -> str:
     sender = msg["from"]
     content = msg["content"]
+    if _is_image_msg(msg):
+        caption = content.get("text") or "(no caption)"
+        return (
+            f"[from: {sender} | id: {msg['id']} | sent at: {msg['sent_at']}]\n"
+            f"{caption}\n[image shown below: {content['image']}]"
+        )
     if isinstance(content, dict):
         body = json.dumps(content, indent=1)
     else:
         body = str(content)
     return f"[from: {sender} | id: {msg['id']} | sent at: {msg['sent_at']}]\n{body}"
+
+
+def _is_image_msg(msg: dict) -> bool:
+    """True if this message carries an image file path (dict content with 'image')."""
+    return isinstance(msg["content"], dict) and "image" in msg["content"]
+
+
+_MIME = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+}
+
+
+def _image_part(path: str) -> dict:
+    mime = _MIME.get(os.path.splitext(path)[1].lower(), "image/png")
+    with open(path, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
 
 
 # Functions that exist for the harness, never for the model.
@@ -75,7 +105,11 @@ OUTPUT CONTRACT:
 
 INSIDE YOUR PYTHON YOU HAVE:
 - read(msg_id)           load a message's full content, including ones you compacted away.
+                         (read() on a compacted image message puts it back in your context.)
 - done_with([msg_ids])   compact messages out of your context when you no longer need them in full.
+                         Images are messages too: they get ids and compact like anything else.
+- view_image(path)       add an image file from disk to your context as a new message (with an id).
+                         You will see it in your prompt on your next turn.
 - full python otherwise (open(), subprocess, imports...). Working directory is the Tron project root.
   memory/ holds persistent files: memory/global.md is always in your prompt; write other notes/logs there.
 
@@ -96,13 +130,26 @@ PERSISTENT MEMORY (memory/global.md):
 """
 
 
-def build(session: Session, plugins: dict) -> str:
-    parts = ["---\n" + _system_prompt(plugins)]
+def build(session: Session, plugins: dict) -> list:
+    """Return an OpenAI content-parts list ready for llm.complete()."""
+    parts = [{"type": "text", "text": "---\n" + _system_prompt(plugins)}]
     for msg in session.active():
-        parts.append("---\n" + _render(msg))
-    prompt = "\n".join(parts)
+        parts.append({"type": "text", "text": "---\n" + _render(msg)})
+        if _is_image_msg(msg):
+            try:
+                parts.append(_image_part(msg["content"]["image"]))
+            except OSError as e:
+                parts.append({"type": "text", "text": f"(image unavailable: {e})"})
 
-    tokens = len(prompt) // 4  # rough estimate
+    tokens = sum(len(p["text"]) for p in parts if p["type"] == "text") // 4  # rough estimate
     cost = llm.estimate_cost_usd(tokens)
-    prompt += f"\n\nContext tokens: {tokens}\nEstimated Cost: ${cost:.4f}"
-    return prompt
+    for p in reversed(parts):
+        if p["type"] == "text":
+            p["text"] += f"\n\nContext tokens: {tokens}\nEstimated Cost: ${cost:.4f}"
+            break
+    return parts
+
+
+def prompt_text(parts: list) -> str:
+    """Just the text of a built prompt (for debug printing and tests)."""
+    return "\n".join(p["text"] for p in parts if p["type"] == "text")

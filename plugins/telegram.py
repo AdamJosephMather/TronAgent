@@ -21,6 +21,7 @@ from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
+INCOMING_DIR = os.path.join(os.path.dirname(HERE), "state", "incoming")
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
@@ -51,6 +52,24 @@ def _call(method: str, **payload):
     return data.get("result")
 
 
+def _download_photo(file_id: str, update_id: int):
+    """Fetch a photo Telegram is holding for us; save it to state/incoming/."""
+    try:
+        f = _call("getFile", file_id=file_id)
+        file_path = f["file_path"]
+        ext = os.path.splitext(file_path)[1].lower() or ".jpg"
+        os.makedirs(INCOMING_DIR, exist_ok=True)
+        dest = os.path.join(INCOMING_DIR, f"tg_{update_id}{ext}")
+        r = requests.get(f"https://api.telegram.org/file/bot{_TOKEN}/{file_path}", timeout=60)
+        r.raise_for_status()
+        with open(dest, "wb") as fh:
+            fh.write(r.content)
+        return dest
+    except Exception as e:
+        print(f"[telegram] photo download failed: {e}")
+        return None
+
+
 def _remember_chat(chat_id):
     global _last_chat_id
     with _chat_lock:
@@ -76,11 +95,18 @@ def _poll_loop():
             for update in r.json().get("result", []):
                 _poll_offset = update["update_id"] + 1
                 msg = update.get("message") or update.get("edited_message")
-                if not msg or "text" not in msg:
+                if not msg:
                     continue
-                _remember_chat(msg["chat"]["id"])
-                if _callback:
-                    _callback(msg["text"])
+                if "text" in msg:
+                    _remember_chat(msg["chat"]["id"])
+                    if _callback:
+                        _callback(msg["text"])
+                elif msg.get("photo"):
+                    # photo is a list of sizes; the last entry is the largest.
+                    _remember_chat(msg["chat"]["id"])
+                    path = _download_photo(msg["photo"][-1]["file_id"], update["update_id"])
+                    if path and _callback:
+                        _callback({"text": msg.get("caption"), "image": path})
         except Exception as e:
             print(f"[telegram] poll error: {e}")
             time.sleep(3)
@@ -105,7 +131,8 @@ def _typing_loop():
 def harnessStartup(api):
     global _callback, _api
     _api = api
-    _callback = lambda msg: api.insert_plugin_msg("telegram", msg)
+    # content is a str (text message) or {"text": caption, "image": path} (photo)
+    _callback = lambda content: api.insert_plugin_msg("telegram", content)
 
     api.on_state_change(_on_state_change)
 
@@ -144,6 +171,33 @@ def say(text: str, chat_id: int = None) -> str:
         return "ERROR: no known chat yet; nobody has messaged the bot"
     try:
         _call("sendMessage", chat_id=target, text=text)
+        return "sent"
+    except Exception as e:
+        return f"ERROR: {e}"
+
+
+def send_photo(path: str, caption: str = None, chat_id: int = None) -> str:
+    """Model-facing: send an image file from disk to a Telegram chat.
+
+    path is a file on disk (e.g. a chart you generated). chat_id defaults to
+    the most recently active chat. Returns "sent" or an "ERROR: ..." string.
+    """
+    if not _TOKEN:
+        return "ERROR: telegram plugin is not configured (TELEGRAM_BOT_TOKEN unset in secrets.py)"
+    target = chat_id if chat_id is not None else _current_chat()
+    if target is None:
+        return "ERROR: no known chat yet; nobody has messaged the bot"
+    if not os.path.isfile(path):
+        return f"ERROR: no such image file: {path}"
+    try:
+        payload = {"chat_id": str(target)}
+        if caption:
+            payload["caption"] = caption
+        with open(path, "rb") as f:
+            r = requests.post(f"{_API_BASE}/sendPhoto", data=payload, files={"photo": f}, timeout=60)
+        data = r.json()
+        if not data.get("ok"):
+            return f"ERROR: sendPhoto failed: {data.get('description', data)}"
         return "sent"
     except Exception as e:
         return f"ERROR: {e}"

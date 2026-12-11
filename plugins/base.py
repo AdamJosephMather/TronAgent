@@ -11,7 +11,8 @@ A plugin may define:
 
     def harnessStartup(api):
         # Called once at harness startup. `api` has:
-        #   api.insert_plugin_msg(plugin_name, text)  -> inbound message to Tron
+        #   api.insert_plugin_msg(plugin_name, content) -> inbound message to Tron.
+        #     content: str, or {"text": caption, "image": path} for image messages.
         #   api.shutdown()                            -> stop the harness
         #   api.get_state()                           -> 'idle' | 'thinking' | 'running'
         #   api.on_state_change(callback)             -> notified on every state

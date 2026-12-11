@@ -36,9 +36,13 @@ class PluginAPI:
     def __init__(self, harness):
         self._harness = harness
 
-    def insert_plugin_msg(self, plugin: str, text: str):
-        """Inbound: plugin -> Tron."""
-        self._harness.message_queue.put((plugin, text))
+    def insert_plugin_msg(self, plugin: str, content):
+        """Inbound: plugin -> Tron.
+
+        content may be a str, or a dict like {"text": caption, "image": path}
+        for messages that carry an image file from disk.
+        """
+        self._harness.message_queue.put((plugin, content))
 
     def shutdown(self):
         self._harness.shutdown_event.set()
@@ -128,10 +132,28 @@ class Harness:
     # ------------------------------------------------------- sandbox tools
 
     def handle_sandbox_request(self, op: str, *args):
-        """Called by the sandbox supervisor thread for read/done_with/say."""
+        """Called by the sandbox supervisor thread for read/done_with/view_image/say."""
         if op == "read":
             msg = self.session.get(args[0])
-            return json.dumps(msg["content"]) if msg else f"ERROR: no message id {args[0]}"
+            if msg is None:
+                return f"ERROR: no message id {args[0]}"
+            content = msg["content"]
+            # Image content can't travel through stdout as pixels, so reading a
+            # compacted image message restores it to the active context instead.
+            if isinstance(content, dict) and "image" in content:
+                if self.session.restore(args[0]):
+                    return f"image message {args[0]} restored to your context ({content['image']})"
+                return f"image message {args[0]} is already in your context ({content['image']})"
+            return json.dumps(content)
+        if op == "view_image":
+            path = os.path.abspath(os.path.expanduser(args[0]))
+            if not os.path.isfile(path):
+                return f"ERROR: no such image file: {path}"
+            msg_id = self.session.add("images", {"image": path})
+            return (
+                f"image added to your context as message id {msg_id}: {path} "
+                f"(you'll see it next turn; compact with done_with(['{msg_id}']))"
+            )
         if op == "done_with":
             evicted, unknown = self.session.evict(args[0])
             return f"compacted {evicted}" + (f" (unknown ids: {unknown})" if unknown else "")
@@ -157,13 +179,13 @@ class Harness:
         batch = []
         while True:
             try:
-                plugin, text = self.message_queue.get_nowait()
+                plugin, content = self.message_queue.get_nowait()
             except queue.Empty:
                 return batch
             if plugin is None:  # shutdown sentinel
                 self.shutdown_event.set()
                 return batch
-            msg_id = self.session.add(f"plugins/{plugin}", text)
+            msg_id = self.session.add(f"plugins/{plugin}", content)
             batch.append(msg_id)
 
     def run_model_turns(self):
@@ -174,7 +196,7 @@ class Harness:
                 self.drain_queue()
                 prompt = context_mod.build(self.session, self.plugins)
                 if self.debug:
-                    print(f"\n[debug turn {turn}]\n{prompt}\n[/debug]\n")
+                    print(f"\n[debug turn {turn}]\n{context_mod.prompt_text(prompt)}\n[/debug]\n")
                 self.set_state("thinking")
                 raw = llm.complete(prompt)
                 if self.debug:

@@ -13,8 +13,12 @@ INPUT_COST_PER_MTOK = 0.10
 OUTPUT_COST_PER_MTOK = 0.40
 
 
-def complete(prompt: str) -> str:
-    """Send the full prompt, return the raw model response text."""
+def complete(prompt) -> str:
+    """Send the full prompt, return the raw model response text.
+
+    prompt may be a plain string or an OpenAI content-parts list (text +
+    image_url parts, as built by context.build) for multimodal prompts.
+    """
     from openai import OpenAI  # imported lazily so tests don't need it
 
     api_key = tronsecrets.OPENROUTER_API_KEY

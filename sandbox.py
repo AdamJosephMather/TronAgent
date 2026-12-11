@@ -92,7 +92,10 @@ def _worker(code: str, plugin_names, request_q, response_q, result_q):
     def done_with(ids):
         return _call(("done_with", (ids,)))
 
-    namespace = {"read": read, "done_with": done_with}
+    def view_image(path):
+        return _call(("view_image", (path,)))
+
+    namespace = {"read": read, "done_with": done_with, "view_image": view_image}
     for name in plugin_names:
         namespace[name] = _PluginProxy(name, request_q, response_q)
 

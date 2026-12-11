@@ -46,6 +46,8 @@ class Session:
                     self._next_id = max(self._next_id, int(rec["id"]) + 1)
                 elif rec.get("t") == "evict":
                     self._evicted.update(str(i) for i in rec.get("ids", []))
+                elif rec.get("t") == "restore":
+                    self._evicted.difference_update(str(i) for i in rec.get("ids", []))
 
     # -------------------------------------------------------------- messages
 
@@ -87,6 +89,20 @@ class Session:
                 self._append({"t": "evict", "ids": [i]})
                 evicted.append(i)
         return evicted, unknown
+
+    def restore(self, msg_id: str) -> bool:
+        """Undo an eviction, putting the message back in the active context.
+
+        Returns True if something was actually restored. Used by read() when
+        the model asks for an image message it compacted away: the image has
+        to be re-shown, not just handed back as a path.
+        """
+        i = str(msg_id)
+        if i not in self._evicted:
+            return False
+        self._evicted.discard(i)
+        self._append({"t": "restore", "ids": [i]})
+        return True
 
     def is_evicted(self, msg_id: str) -> bool:
         return str(msg_id) in self._evicted
