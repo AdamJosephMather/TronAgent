@@ -254,6 +254,7 @@ class Harness:
                 self.session.add("model", {"python_code": code, "raw_response": raw})
                 self.set_state("running")
                 result = sandbox.run(code, self.handle_sandbox_request, time_limit, plugin_names=list(self.plugins))
+                result['error'] = _annotate_truncation(result.get('error'))
                 self.session.add(
                     "system",
                     {
@@ -286,3 +287,21 @@ class Harness:
 
 if __name__ == "__main__":
     Harness().run()
+
+
+_TRUNC_MARKERS = ('unterminated string literal', 'unexpected eof',
+                   'was never closed', 'unexpected end of file')
+
+
+def _annotate_truncation(err):
+    """Turn a cut-off-code SyntaxError into an actionable instruction."""
+    if not err:
+        return err
+    low = err.lower()
+    if any(m in low for m in _TRUNC_MARKERS):
+        return err + (
+            "\n\n[harness] Your emitted code looks CUT OFF (truncated), not buggy. "
+            "Re-do the same action with SHORTER code: split it across several turns, "
+            "avoid long multi-line string literals, and write long text to a file "
+            "then read it back.")
+    return err

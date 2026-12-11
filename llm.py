@@ -3,12 +3,57 @@
 import datetime
 import json
 import os
+import re
 import sys
 import time
 import tronsecrets
 
 BASE_URL = "https://openrouter.ai/api/v1"
 MODEL = tronsecrets.MODEL
+
+def _maxtok_kwargs():
+    """Output-cap kwarg spelled the way this model family expects."""
+    if LLM_MAX_TOKENS <= 0:
+        return {}
+    param = ('max_completion_tokens'
+             if re.match(r'^(o\d|gpt-5)', str(MODEL)) else 'max_tokens')
+    return {param: LLM_MAX_TOKENS}
+
+
+def _create_completion(client, messages):
+    """Create a completion with a cap, tolerating provider parameter names."""
+    attempts = []
+    kw = _maxtok_kwargs()
+    if kw:
+        attempts.append(dict(kw))
+        other = "max_completion_tokens" if "max_tokens" in kw else "max_tokens"
+        attempts.append({other: LLM_MAX_TOKENS})
+    attempts.append({})
+    last = None
+    for kw in attempts:
+        try:
+            return client.chat.completions.create(
+                model=MODEL, messages=messages, **kw)
+        except Exception as e:
+            low = str(e).lower()
+            if any(k in low for k in ('max_tokens', 'max_completion_tokens',
+                                      'unsupported', 'unrecognized',
+                                      'unknown parameter')):
+                last = e
+                print('[llm] cap param %r rejected; trying next option' % (kw,))
+                continue
+            raise
+    raise last
+
+
+def _maxtok_kwargs():
+    """Provider-correct output-cap kwarg (newer models reject max_tokens)."""
+    if LLM_MAX_TOKENS <= 0:
+        return {}
+    param = ('max_completion_tokens'
+             if re.match(r'^(o\d|gpt-5)', str(MODEL)) else 'max_tokens')
+    return {param: LLM_MAX_TOKENS}
+
 if not MODEL:
     MODEL = "~deepseek/deepseek-flash-latest"
 
@@ -22,6 +67,8 @@ OUTPUT_COST_PER_MTOK = 0.40
 # Overridable via env for slower reasoning models.
 LLM_TIMEOUT_SECONDS = int(os.environ.get('TRON_LLM_TIMEOUT', '180'))
 LLM_MAX_RETRIES = int(os.environ.get('TRON_LLM_MAX_RETRIES', '2'))
+LLM_MAX_TOKENS = int(os.environ.get('TRON_LLM_MAX_TOKENS', '8192'))  # output cap; too low truncates long code blocks
+
 RESPONSE_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                  "state", "llm_responses.jsonl")
 
@@ -94,13 +141,11 @@ def complete(prompt) -> str:
     if isinstance(prompt, str) or (prompt and "type" in prompt[0]):
         messages = [{"role": "user", "content": prompt}]
     started = time.monotonic()
-    resp = client.chat.completions.create(
-        model=MODEL,
-        messages=messages,
-    )
+    resp = _create_completion(client, messages)
     _log_response(resp, messages, time.monotonic() - started)
+    _finish = getattr(resp.choices[0], 'finish_reason', None)
+    if _finish == 'length':
+        print('[llm] WARNING: output hit the token cap (finish_reason=length) -- emitted code may be truncated')
     return resp.choices[0].message.content or ""
-
-
 def estimate_cost_usd(prompt_tokens: int, output_tokens: int = 0) -> float:
     return (prompt_tokens / 1e6) * INPUT_COST_PER_MTOK + (output_tokens / 1e6) * OUTPUT_COST_PER_MTOK

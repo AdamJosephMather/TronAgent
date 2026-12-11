@@ -4,3 +4,5 @@ secrets.py
 __pycache__/
 memory/
 state/
+*.bak
+*.tmp
