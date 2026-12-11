@@ -11,13 +11,6 @@ import tronsecrets
 BASE_URL = "https://openrouter.ai/api/v1"
 MODEL = tronsecrets.MODEL
 
-def _maxtok_kwargs():
-    """Output-cap kwarg spelled the way this model family expects."""
-    if LLM_MAX_TOKENS <= 0:
-        return {}
-    param = ('max_completion_tokens'
-             if re.match(r'^(o\d|gpt-5)', str(MODEL)) else 'max_tokens')
-    return {param: LLM_MAX_TOKENS}
 
 
 def _create_completion(client, messages):
@@ -67,7 +60,7 @@ OUTPUT_COST_PER_MTOK = 0.40
 # Overridable via env for slower reasoning models.
 LLM_TIMEOUT_SECONDS = int(os.environ.get('TRON_LLM_TIMEOUT', '180'))
 LLM_MAX_RETRIES = int(os.environ.get('TRON_LLM_MAX_RETRIES', '2'))
-LLM_MAX_TOKENS = int(os.environ.get('TRON_LLM_MAX_TOKENS', '8192'))  # output cap; too low truncates long code blocks
+LLM_MAX_TOKENS = int(os.environ.get('TRON_LLM_MAX_TOKENS', '0'))  # output cap; too low truncates long code blocks
 
 RESPONSE_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                  "state", "llm_responses.jsonl")
