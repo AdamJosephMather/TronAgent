@@ -62,7 +62,20 @@ class _PluginProxy:
     def __getattr__(self, method):
         def call(*args, **kwargs):
             self._request_q.put(("call", (self._name, method, args, kwargs)))
-            return self._response_q.get()
+            result = self._response_q.get()
+            # Auto-report the outcome into the model's stdout so it can see
+            # delivery status without re-running checks (and won't retry a
+            # call that already succeeded). Long args/results get truncated.
+            preview = ""
+            for a in args:
+                if isinstance(a, str):
+                    preview = a if len(a) <= 120 else a[:117] + "..."
+                    break
+            result_str = str(result)
+            if len(result_str) > 120:
+                result_str = result_str[:117] + "..."
+            print(f"[{self._name}.{method} -> {result_str}] {preview!r}")
+            return result
         return call
 
 

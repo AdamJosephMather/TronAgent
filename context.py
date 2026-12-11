@@ -82,9 +82,10 @@ INSIDE YOUR PYTHON YOU HAVE:
 LOADED PLUGINS are injected as objects. Calling their methods is how you act in
 the world (messaging the user, etc.). Reply to requests through the plugin they
 arrived on; each plugin's say() knows how to route its own messages (channels, etc.).
-Plugin methods RETURN a result string (e.g. terminal.say(...) returns "sent" on
-success) even though it isn't printed. Trust the return value: if say() returns
-"sent", the user received it — do NOT send the same message again. Empty
+Every plugin call is automatically reported back into your output as a line like:
+`[terminal.say -> sent] 'message preview...'`
+So you always see delivery status without extra checks. If a say is reported
+as sent, the user got it — NEVER send the same message again. Empty
 python_output just means your code printed nothing, not that it failed.
 
 PLUGIN METHODS:
