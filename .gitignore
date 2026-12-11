@@ -1,1 +1,4 @@
 secrets.py
+memory/
+state/
+__pycache__/
