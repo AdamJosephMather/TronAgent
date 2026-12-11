@@ -13,6 +13,9 @@ A plugin may define:
         # Called once at harness startup. `api` has:
         #   api.insert_plugin_msg(plugin_name, text)  -> inbound message to Tron
         #   api.shutdown()                            -> stop the harness
+        #   api.get_state()                           -> 'idle' | 'thinking' | 'running'
+        #   api.on_state_change(callback)             -> notified on every state
+        #     transition (e.g. for typing indicators)
 
     def say(text, ...):
         # Model-facing (callable over IPC). Send a message to the user.

@@ -44,6 +44,17 @@ class PluginAPI:
         self._harness.shutdown_event.set()
         self._harness.message_queue.put((None, None))
 
+    def get_state(self) -> str:
+        """Current harness state: 'idle', 'thinking', or 'running'."""
+        return self._harness.state
+
+    def on_state_change(self, callback):
+        """Register callback(new_state); called on every state transition.
+
+        Plugins use this for e.g. Telegram 'typing...' indicators.
+        """
+        self._harness.state_observers.append(callback)
+
 
 class Harness:
     def __init__(self, session_path: str = SESSION_FILE):
@@ -55,6 +66,19 @@ class Harness:
         self.shutdown_event = threading.Event()
         self.plugins = {}  # name -> module
         self.debug = os.environ.get("TRON_DEBUG") == "1"
+        # Harness state: idle | thinking | running. Plugins observe via api.on_state_change.
+        self.state = "idle"
+        self.state_observers = []
+
+    def set_state(self, new_state: str):
+        if new_state == self.state:
+            return
+        self.state = new_state
+        for cb in list(self.state_observers):
+            try:
+                cb(new_state)
+            except Exception:
+                print(f"[harness] state observer failed:\n{traceback.format_exc()}")
 
     # ------------------------------------------------------------ plugins
 
@@ -118,30 +142,35 @@ class Harness:
             batch.append(msg_id)
 
     def run_model_turns(self):
-        for turn in range(MAX_MODEL_TURNS):
-            prompt = context_mod.build(self.session, self.plugins)
-            if self.debug:
-                print(f"\n[debug turn {turn}]\n{prompt}\n[/debug]\n")
-            raw = llm.complete(prompt)
-            if self.debug:
-                print(f"[debug model]\n{raw}\n[/debug]")
+        try:
+            for turn in range(MAX_MODEL_TURNS):
+                prompt = context_mod.build(self.session, self.plugins)
+                if self.debug:
+                    print(f"\n[debug turn {turn}]\n{prompt}\n[/debug]\n")
+                self.set_state("thinking")
+                raw = llm.complete(prompt)
+                if self.debug:
+                    print(f"[debug model]\n{raw}\n[/debug]")
 
-            code = sandbox.extract_python(raw)
-            if code is None:
-                return  # model finished the turn
+                code = sandbox.extract_python(raw)
+                if code is None:
+                    return  # model finished the turn
 
-            code, time_limit = sandbox.extract_time_limit(code)
-            self.session.add("model", {"python_code": code})
-            result = sandbox.run(code, self.handle_sandbox_request, time_limit, plugin_names=list(self.plugins))
-            self.session.add(
-                "system",
-                {
-                    "python_output": result["output"],
-                    "error": result["error"],
-                    "hit_time_limit": result["hit_time_limit"],
-                },
-            )
-        print("[harness] hit MAX_MODEL_TURNS, ending turn")
+                code, time_limit = sandbox.extract_time_limit(code)
+                self.session.add("model", {"python_code": code})
+                self.set_state("running")
+                result = sandbox.run(code, self.handle_sandbox_request, time_limit, plugin_names=list(self.plugins))
+                self.session.add(
+                    "system",
+                    {
+                        "python_output": result["output"],
+                        "error": result["error"],
+                        "hit_time_limit": result["hit_time_limit"],
+                    },
+                )
+            print("[harness] hit MAX_MODEL_TURNS, ending turn")
+        finally:
+            self.set_state("idle")
 
     def run(self):
         self.load_plugins()
