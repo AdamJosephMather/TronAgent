@@ -5,7 +5,7 @@
   calls the model, runs any python it emits in a sandboxed subprocess, and repeats
   until the model emits no code.
 
-Run:  python tron/harness.py   (needs OPENROUTER_API_KEY set)
+Run:  python tron/harness.py   (needs OPENROUTER_API_KEY set in tronsecrets)
 """
 
 import importlib.util
