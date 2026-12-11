@@ -6,11 +6,9 @@ Contract:
 - Public functions (e.g. say) are callable by the model via IPC.
 """
 
-import sys
 import threading
 
 _callback = None
-_stop = threading.Event()
 
 
 def harnessStartup(api):
@@ -19,7 +17,7 @@ def harnessStartup(api):
 
     def reader():
         print("Tron> (type a message; Ctrl+C or empty line to quit)")
-        while not _stop.is_set():
+        while True:
             try:
                 line = input()
             except EOFError:
@@ -29,8 +27,10 @@ def harnessStartup(api):
                 api.shutdown()
                 return
             line = line.strip()
-            if line:
-                _callback(line)
+            if not line:
+                api.shutdown()
+                return
+            _callback(line)
 
     threading.Thread(target=reader, daemon=True).start()
 

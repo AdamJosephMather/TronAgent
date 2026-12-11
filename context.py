@@ -12,7 +12,7 @@ import os
 from session import Session
 import llm
 
-MEMORY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "memory")
+MEMORY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory")
 GLOBAL_MEMORY = os.path.join(MEMORY_DIR, "global.md")
 
 

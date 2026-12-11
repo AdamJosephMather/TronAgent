@@ -63,7 +63,7 @@ class PluginAPI:
 
 class Harness:
     def __init__(self, session_path: str = SESSION_FILE):
-        os.makedirs(os.path.dirname(session_path), exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.abspath(session_path)), exist_ok=True)
         self.session = Session(session_path)
         if self.session.get("0") is not None:
             print(f"[harness] resumed session with {len(self.session._messages)} stored message(s)")
@@ -196,6 +196,8 @@ class Harness:
                 # Pick up any messages that arrived while we were thinking or
                 # running, so they're seen on the very next model turn.
                 self.drain_queue()
+                if self.shutdown_event.is_set():
+                    return
                 prompt = context_mod.build_messages(self.session, self.plugins)
                 if self.debug:
                     print(f"\n[debug turn {turn}]\n{json.dumps(prompt, ensure_ascii=False)}\n[/debug]\n")
@@ -255,10 +257,9 @@ class Harness:
             if batch[0] is None:  # shutdown sentinel
                 break
             try:
-                self.message_queue.put(batch)  # put it back, drain below
-                batch = self.drain_queue()
-                if not batch:
-                    continue
+                # Preserve FIFO order: putting this message back moves it behind
+                # any messages that arrived since get().
+                self.session.add(f"plugins/{batch[0]}", batch[1])
                 self.run_model_turns()
             except Exception:
                 self.session.add("system", {"error": traceback.format_exc()})

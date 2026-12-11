@@ -1,8 +1,8 @@
 """Telegram plugin: chat with Tron via a Telegram bot.
 
 Setup:
-- Create a bot with @BotFather, set TELEGRAM_BOT_TOKEN in the environment.
-- Message the bot; Tron replies in the same chat.
+- Set TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_IDS in pluginhelpers/pluginsecrets.py.
+- Only allowlisted users in private chats can send requests or receive replies.
 
 Uses long polling (no public webhook URL needed). While the harness is
 'thinking' or 'running', a background thread keeps the chat's typing
@@ -29,6 +29,18 @@ from pluginhelpers import pluginsecrets
 
 _TOKEN = pluginsecrets.TELEGRAM_BOT_TOKEN
 _API_BASE = f"https://api.telegram.org/bot{_TOKEN}" if _TOKEN else None
+
+
+def _load_allowed_user_ids():
+    values = getattr(pluginsecrets, "TELEGRAM_ALLOWED_USER_IDS", [])
+    if not isinstance(values, (list, tuple, set, frozenset)):
+        return frozenset()
+    if any(type(value) is not int or value <= 0 for value in values):
+        return frozenset()
+    return frozenset(values)
+
+
+_ALLOWED_USER_IDS = _load_allowed_user_ids()
 
 _callback = None
 _api = None
@@ -83,6 +95,30 @@ def _current_chat():
 
 # ------------------------------------------------------------------ threads
 
+def _handle_update(update):
+    """Authorize before routing or downloading anything from an update."""
+    msg = update.get("message") or update.get("edited_message")
+    if not msg:
+        return
+    sender = msg.get("from") or {}
+    chat = msg.get("chat") or {}
+    user_id = sender.get("id")
+    if (type(user_id) is not int or user_id not in _ALLOWED_USER_IDS
+            or sender.get("is_bot", False)
+            or chat.get("type") != "private" or chat.get("id") != user_id):
+        print(f"[telegram] ignored unauthorized message from user id {user_id}")
+        return
+    if "text" in msg:
+        _remember_chat(chat["id"])
+        if _callback:
+            _callback(msg["text"])
+    elif msg.get("photo"):
+        _remember_chat(chat["id"])
+        path = _download_photo(msg["photo"][-1]["file_id"], update["update_id"])
+        if path and _callback:
+            _callback({"text": msg.get("caption"), "image": path})
+
+
 def _poll_loop():
     """Long-poll getUpdates; forward user messages to Tron."""
     global _poll_offset
@@ -94,19 +130,7 @@ def _poll_loop():
             r = requests.get(f"{_API_BASE}/getUpdates", params=params, timeout=45)
             for update in r.json().get("result", []):
                 _poll_offset = update["update_id"] + 1
-                msg = update.get("message") or update.get("edited_message")
-                if not msg:
-                    continue
-                if "text" in msg:
-                    _remember_chat(msg["chat"]["id"])
-                    if _callback:
-                        _callback(msg["text"])
-                elif msg.get("photo"):
-                    # photo is a list of sizes; the last entry is the largest.
-                    _remember_chat(msg["chat"]["id"])
-                    path = _download_photo(msg["photo"][-1]["file_id"], update["update_id"])
-                    if path and _callback:
-                        _callback({"text": msg.get("caption"), "image": path})
+                _handle_update(update)
         except Exception as e:
             print(f"[telegram] poll error: {e}")
             time.sleep(3)
@@ -140,6 +164,9 @@ def harnessStartup(api):
         print("[telegram] TELEGRAM_BOT_TOKEN not set; plugin inactive")
         return
 
+    if not _ALLOWED_USER_IDS:
+        print("[telegram] no valid TELEGRAM_ALLOWED_USER_IDS configured; all messages blocked")
+
     # verify the token works before starting threads
     try:
         me = _call("getMe")
@@ -169,6 +196,8 @@ def say(text: str, chat_id: int = None) -> str:
     target = chat_id if chat_id is not None else _current_chat()
     if target is None:
         return "ERROR: no known chat yet; nobody has messaged the bot"
+    if type(target) is not int or target not in _ALLOWED_USER_IDS:
+        return "ERROR: Telegram chat is not allowlisted"
     try:
         _call("sendMessage", chat_id=target, text=text)
         return "sent"
@@ -187,6 +216,8 @@ def send_photo(path: str, caption: str = None, chat_id: int = None) -> str:
     target = chat_id if chat_id is not None else _current_chat()
     if target is None:
         return "ERROR: no known chat yet; nobody has messaged the bot"
+    if type(target) is not int or target not in _ALLOWED_USER_IDS:
+        return "ERROR: Telegram chat is not allowlisted"
     if not os.path.isfile(path):
         return f"ERROR: no such image file: {path}"
     try:

@@ -241,7 +241,8 @@ def _check(now):
             if rec["kind"] == "once":
                 rec["enabled"] = False
                 rec["last_seen"] = due.timestamp()
-                _fire(rec)
+                if on_time or rec.get("catch_up"):
+                    _fire(rec, None if on_time else "missed while Tron was offline")
                 changed = True
                 continue
 

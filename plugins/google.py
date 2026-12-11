@@ -224,7 +224,8 @@ def _gmail_get(path, account, params=None, retried=False):
     r = requests.get(f"{GMAIL_API}{path}", headers={"Authorization": f"Bearer {tok}"},
                      params=params, timeout=30)
     if r.status_code == 401 and not retried:
-        return _gmail_get(path, account, params, retried=True)  # one retry after mid-call expiry
+        _refresh(label, _load_tokens(label))
+        return _gmail_get(path, label, params, retried=True)
     if r.status_code != 200:
         raise RuntimeError(f"gmail {path} failed ({r.status_code}): {r.text[:300]}")
     return r.json()
@@ -237,7 +238,8 @@ def _gmail_post(path, account, body=None, retried=False):
                                "Content-Type": "application/json"},
                       json=body or {}, timeout=30)
     if r.status_code == 401 and not retried:
-        return _gmail_post(path, account, body, retried=True)
+        _refresh(label, _load_tokens(label))
+        return _gmail_post(path, label, body, retried=True)
     if r.status_code not in (200, 204):
         raise RuntimeError(f"gmail {path} failed ({r.status_code}): {r.text[:300]}")
     return r.json() if r.text else {}
@@ -249,7 +251,8 @@ def _cal_request(method, path, account, params=None, body=None, retried=False):
     headers = {"Authorization": f"Bearer {tok}"}
     r = requests.request(method, url, headers=headers, params=params, json=body, timeout=30)
     if r.status_code == 401 and not retried:
-        return _cal_request(method, path, account, params, body, retried=True)
+        _refresh(label, _load_tokens(label))
+        return _cal_request(method, path, label, params, body, retried=True)
     if r.status_code not in (200, 204):
         raise RuntimeError(f"calendar {path} failed ({r.status_code}): {r.text[:300]}")
     return r.json() if r.text else {}
@@ -712,9 +715,9 @@ def events_between(start: str, end: str, calendar_id: str = "primary", account=N
 
 
 def _as_rfc3339(value: str) -> str:
-    value = value.strip()
+    value = value.strip().replace(" ", "T")
     if "T" not in value:
-        return value + "T00:00:00"
+        value += "T00:00:00"
     if not re.search(r"(Z|[+-]\d{2}:?\d{2})$", value):
         value = value.replace(" ", "T")
         # naive -> assume local time, attach offset

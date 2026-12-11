@@ -122,6 +122,7 @@ def _worker(code: str, plugin_names, request_q, response_q, result_q):
     import contextlib
     try:
         with contextlib.redirect_stdout(buf):
+            os.chdir(os.path.dirname(os.path.abspath(__file__)))
             exec(code, namespace)
     except BaseException:
         error = traceback.format_exc()
@@ -163,14 +164,22 @@ def run(code: str, on_request, time_limit: int = DEFAULT_TIME_LIMIT, plugin_name
         proc.start()
         threading.Thread(target=supervise, daemon=True).start()
 
-        proc.join(time_limit)
-        if proc.is_alive():
-            proc.terminate()
-            proc.join(2)
-            return {"output": "", "error": None, "hit_time_limit": True}
-
+        # Drain before joining: a large result fills the pipe, preventing the
+        # child's queue feeder from finishing and the process from exiting.
+        import time
+        deadline = time.monotonic() + time_limit
         try:
-            result = result_q.get(timeout=2)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return {"output": "", "error": None, "hit_time_limit": True}
+                try:
+                    result = result_q.get(timeout=min(0.1, remaining))
+                    break
+                except queue.Empty:
+                    if not proc.is_alive():
+                        result = result_q.get(timeout=0.1)
+                        break
         except queue.Empty:
             result = {"output": "", "error": "worker exited without producing a result", "hit_time_limit": False}
         return {**result, "hit_time_limit": False}
@@ -181,6 +190,7 @@ def run(code: str, on_request, time_limit: int = DEFAULT_TIME_LIMIT, plugin_name
             pass
         if proc.is_alive():
             proc.terminate()
+        proc.join()
         proc.close()
 
 
