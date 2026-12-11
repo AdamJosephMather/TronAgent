@@ -1,6 +1,6 @@
 tronsecrets.py
 pluginsecrets.py
+secrets.py
+__pycache__/
 memory/
 state/
-__pycache__/
-secrets.py
