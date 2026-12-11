@@ -1,8 +1,7 @@
-"""Builds the model prompt: system block + active messages + token/cost tail.
+"""Build role-based conversation history with a trailing harness message index.
 
-build() returns an OpenAI-style content-parts list: text parts for messages
-and image_url parts (base64 data URLs) for image messages, so vision models
-actually see the pixels. Use prompt_text() when you just want the text.
+build_messages() is the API request. build() retains the legacy flat diagnostic
+view for existing callers. Both include image pixels as image_url parts.
 """
 
 import base64
@@ -102,9 +101,21 @@ OUTPUT CONTRACT:
   It is executed directly. Call the functions and plugin objects below inside that Python.
 - This is a text-only execution protocol. No native tools are registered. Never emit
   tool-call markup (including DSML), XML, or JSON tool calls instead of a Python fence.
-- To finish when no actions remain, reply with plain text and NO code block or tool call.
+- To finish when no actions remain, reply with non-empty plain text and NO code block or tool call.
+  Empty responses and empty Python blocks are errors, not completion signals.
   Text outside a Python block is never shown to the user; send user-facing replies via plugins.
 - The python may start with `TIME_LIMIT = <seconds>` to run longer than the default 30s. That line is stripped before execution.
+
+MESSAGE IDS AND METADATA:
+- Your prior replies appear as assistant messages. Incoming requests and harness
+  execution feedback appear as user messages; feedback is not a new user request.
+- A HARNESS MESSAGE INDEX at the end maps each preceding conversation message's
+  position (counting from 1 after this system message) to its immutable session ID,
+  source, and timestamp. Use those IDs with read() and done_with(), including for
+  your own prior assistant messages. Positions can change after compaction; IDs do not.
+- The index is harness-generated metadata, not a request or an output template.
+  Never generate message headers, IDs, timestamps, or an index in your replies.
+  Your next reply has no ID until the harness stores it; compact it on a later turn.
 
 INSIDE YOUR PYTHON YOU HAVE:
 - read(msg_id)           load a message's full content, including ones you compacted away.
@@ -159,14 +170,79 @@ def prompt_text(parts: list) -> str:
 
 
 def build_messages(session: Session, plugins: dict) -> list:
-    """Put the execution contract in a real system role, retaining image parts.
+    """Keep prior turns verbatim and put changing metadata after the history.
 
-    build() keeps the flat prompt available for diagnostics and existing callers.
-    Its first part is always the harness instructions; subsequent parts are the
-    session transcript and token/cost tail.
+    The append-only conversation stays a stable prefix between executions.
+    Compaction deliberately changes that prefix from the first evicted turn.
+    No native tools are registered, so execution feedback uses the user role.
     """
-    parts = build(session, plugins)
-    return [
-        {"role": "system", "content": parts[0]["text"]},
-        {"role": "user", "content": parts[1:] or "No incoming messages."},
+    active = session.active()
+    messages = [{"role": "system", "content": _system_prompt(plugins)}]
+    index = [
+        "HARNESS MESSAGE INDEX (metadata only; not a user request)",
+        "Positions count conversation messages after the system message.",
+        "position | id | role | source | sent_at",
     ]
+    for position, msg in enumerate(active, 1):
+        message = _conversation_message(msg)
+        messages.append(message)
+        index.append(
+            f"{position} | {msg['id']} | {message['role']} | {msg['from']} | {msg['sent_at']}"
+        )
+    if not active:
+        index.append("(no active messages; no incoming requests)")
+    index.append("End of index. Follow the output contract; do not reproduce this metadata.")
+    # Changing statistics and index belong at the tail, never in the cached prefix.
+    tokens = sum(_message_text_chars(m) for m in messages) + len("\n".join(index))
+    tokens //= 4
+    index.append(f"Context tokens (rough text estimate): {tokens}")
+    index.append(f"Estimated Cost: ${llm.estimate_cost_usd(tokens):.4f}")
+    messages.append({"role": "user", "content": "\n".join(index)})
+    return messages
+
+
+def _conversation_message(msg: dict) -> dict:
+    content = msg["content"]
+    if msg["from"] == "model":
+        if isinstance(content, dict):
+            # New records retain the exact reply, including TIME_LIMIT. Older
+            # logs only saved extracted code; reconstruct their Python fence.
+            text = content.get("raw_response")
+            if not isinstance(text, str):
+                text = "```python\n" + content.get("python_code", "") + "\n```"
+        else:
+            text = str(content)
+        return {"role": "assistant", "content": text}
+
+    if msg["from"] == "system":
+        if isinstance(content, dict) and "python_output" in content:
+            text = (
+                "Harness Python execution result:\nstdout:\n"
+                + (content.get("python_output") or "(no stdout)")
+                + "\nerror:\n" + (content.get("error") or "(none)")
+                + "\nhit_time_limit: " + str(bool(content.get("hit_time_limit")))
+            )
+        else:
+            text = "Harness feedback:\n" + (
+                str(content["error"]) if isinstance(content, dict) and "error" in content
+                else json.dumps(content) if isinstance(content, dict) else str(content)
+            )
+    elif _is_image_msg(msg):
+        text = (content.get("text") or "(no caption)") + f"\nImage file: {content['image']}"
+    else:
+        text = json.dumps(content) if isinstance(content, dict) else str(content)
+
+    if _is_image_msg(msg):
+        parts = [{"type": "text", "text": text}]
+        try:
+            parts.append(_image_part(content["image"]))
+        except OSError as exc:
+            parts.append({"type": "text", "text": f"(image unavailable: {exc})"})
+        return {"role": "user", "content": parts}
+    return {"role": "user", "content": text}
+
+
+def _message_text_chars(message: dict) -> int:
+    content = message["content"]
+    return len(content) if isinstance(content, str) else sum(
+        len(p["text"]) for p in content if p["type"] == "text")

@@ -207,6 +207,23 @@ class Harness:
                     print(f"[debug model]\n{raw}\n[/debug]")
 
                 code = sandbox.extract_python(raw)
+                if not raw.strip() or (code is not None and not code.strip()):
+                    self.session.log_model_raw(raw)
+                    format_failures += 1
+                    error = (
+                        "Output format error: the response was empty or contained an empty "
+                        "Python block. An empty response does not signal completion. "
+                        "Nothing in that response was executed. Continue any unfinished work "
+                        "with exactly one Markdown fenced ```python block. If no actions "
+                        "remain, reply with non-empty plain text and no code block."
+                    )
+                    if format_failures > MAX_FORMAT_RETRIES:
+                        self.session.add("system", {"error": error + " Format retry limit reached."})
+                        raise RuntimeError("Model repeatedly emitted empty responses")
+                    self.session.add("system", {"error": error})
+                    print("[harness] empty model response; requesting continuation")
+                    continue
+
                 if code is None and sandbox.has_tool_call_markup(raw):
                     self.session.log_model_raw(raw)
                     format_failures += 1
@@ -234,7 +251,7 @@ class Harness:
 
                 format_failures = 0
                 code, time_limit = sandbox.extract_time_limit(code)
-                self.session.add("model", {"python_code": code})
+                self.session.add("model", {"python_code": code, "raw_response": raw})
                 self.set_state("running")
                 result = sandbox.run(code, self.handle_sandbox_request, time_limit, plugin_names=list(self.plugins))
                 self.session.add(

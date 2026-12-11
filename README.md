@@ -56,9 +56,13 @@ repository's `.gitignore` excludes the secret files and runtime state.
    images, and a rough token/cost estimate.
 4. The model returns a fenced Python block. The harness executes it in a fresh
    subprocess and records its output or exception.
-5. The model sees the result on its next turn. Plain text without a code block
+5. The model sees the result on its next turn. Non-empty plain text without a code block
    ends the turn; user-facing replies must go through a plugin such as
    `terminal.say()` or `telegram.say()`.
+
+Empty responses, empty Python blocks, and unsupported tool-call markup trigger
+up to two consecutive format retries. If those retries fail, Tron records an
+error and stops the turn instead of treating the response as completion.
 
 Python runs have a 30-second default limit. A leading `TIME_LIMIT = 90` line
 changes that run's limit to 90 seconds. Each model response gets a fresh Python
@@ -179,6 +183,34 @@ context.
 
 The displayed cost is a rough estimate using fixed rates in `llm.py`, not actual
 billing usage. Debug output can include message content and image data.
+
+Every completed API response also writes diagnostics to
+`state/llm_responses.jsonl`: requested and returned model, response/request IDs,
+finish reasons (including provider-specific fields), token usage, latency, and
+any returned reasoning, refusal, or tool-call fields. Main answer text is replaced
+with its length and empty/null flags. Request logging records message roles,
+text lengths, and image counts, without prompt contents or API keys. This file
+stays outside the model's context. Reasoning and tool arguments can contain
+private conversation data, so treat it like the session log.
+
+The API prompt starts with system instructions, followed by active conversation
+messages in order. Previous model replies use the assistant role; incoming
+messages and clearly labeled execution feedback use the user role. New model
+records retain the original response; older code-only records are reconstructed
+as Python fences. Images stay attached to their originating message.
+
+A harness-generated index at the end maps conversation positions to immutable
+session IDs, sources, and timestamps. The model can use `done_with()` on its own
+previous messages without adding headers or inventing IDs. The index itself is
+not a session message and cannot be compacted. The model learns its current
+reply's assigned ID on its next turn.
+
+The index and token/cost estimate are appended after the conversation so their
+updates do not change the existing prefix. Eviction, restoration, edits to
+persistent memory, or plugin changes can still change that prefix. Actual cache
+reuse depends on the provider; response diagnostics retain any reported cache
+usage. `TRON_DEBUG=1` prints the exact assembled request. `context.build()` remains
+a legacy flat diagnostic view; the harness uses `context.build_messages()`.
 
 For a background deployment, `ecosystem.config.js` supplies a PM2 process
 definition. Disable the terminal plugin for unattended operation so end of

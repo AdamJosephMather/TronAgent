@@ -1,6 +1,10 @@
 """Model adapter. OpenRouter (OpenAI-compatible chat completions)."""
 
+import datetime
+import json
 import os
+import sys
+import time
 import tronsecrets
 
 BASE_URL = "https://openrouter.ai/api/v1"
@@ -18,6 +22,56 @@ OUTPUT_COST_PER_MTOK = 0.40
 # Overridable via env for slower reasoning models.
 LLM_TIMEOUT_SECONDS = int(os.environ.get('TRON_LLM_TIMEOUT', '180'))
 LLM_MAX_RETRIES = int(os.environ.get('TRON_LLM_MAX_RETRIES', '2'))
+RESPONSE_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "state", "llm_responses.jsonl")
+
+
+def _json_default(value):
+    if callable(getattr(value, "model_dump", None)):
+        return value.model_dump(mode="json")
+    return vars(value)
+
+
+def _log_response(response, messages, elapsed):
+    """Persist provider diagnostics outside the model's conversation context.
+
+    Keep extra provider fields, including native finish reasons and reasoning.
+    Replace main answer text with its size; never log request contents or keys.
+    """
+    try:
+        metadata = json.loads(json.dumps(response, default=_json_default))
+        for choice in metadata.get("choices", []):
+            message = choice.get("message") or {}
+            content = message.pop("content", None)
+            message["content_is_none"] = content is None
+            message["content_chars"] = len(content) if content is not None else 0
+            if isinstance(content, str):
+                message["content_is_blank"] = not content.strip()
+        shape = []
+        for message in messages:
+            content = message.get("content")
+            parts = content if isinstance(content, list) else []
+            shape.append({
+                "role": message.get("role"),
+                "text_chars": len(content) if isinstance(content, str) else sum(
+                    len(p.get("text", "")) for p in parts if p.get("type") == "text"),
+                "image_count": sum(p.get("type") == "image_url" for p in parts),
+            })
+        record = {
+            "t": "llm_response",
+            "sent_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "elapsed_seconds": round(elapsed, 3),
+            "requested_model": MODEL,
+            "request_messages": shape,
+            "request_id": getattr(response, "_request_id", None),
+            "response": metadata,
+        }
+        os.makedirs(os.path.dirname(os.path.abspath(RESPONSE_LOG_PATH)), exist_ok=True)
+        with open(RESPONSE_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=True) + "\n")
+    except (OSError, TypeError, ValueError) as exc:
+        # A diagnostic write failure must not discard an otherwise valid answer.
+        print(f"[llm] could not write response diagnostics: {exc}", file=sys.stderr)
 
 
 def complete(prompt) -> str:
@@ -39,10 +93,12 @@ def complete(prompt) -> str:
     messages = prompt
     if isinstance(prompt, str) or (prompt and "type" in prompt[0]):
         messages = [{"role": "user", "content": prompt}]
+    started = time.monotonic()
     resp = client.chat.completions.create(
         model=MODEL,
         messages=messages,
     )
+    _log_response(resp, messages, time.monotonic() - started)
     return resp.choices[0].message.content or ""
 
 
