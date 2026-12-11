@@ -169,6 +169,9 @@ class Harness:
     def run_model_turns(self):
         try:
             for turn in range(MAX_MODEL_TURNS):
+                # Pick up any messages that arrived while we were thinking or
+                # running, so they're seen on the very next model turn.
+                self.drain_queue()
                 prompt = context_mod.build(self.session, self.plugins)
                 if self.debug:
                     print(f"\n[debug turn {turn}]\n{prompt}\n[/debug]\n")
