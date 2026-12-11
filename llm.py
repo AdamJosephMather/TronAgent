@@ -12,6 +12,9 @@ BASE_URL = "https://openrouter.ai/api/v1"
 MODEL = tronsecrets.MODEL
 
 
+class IncompleteResponseError(RuntimeError):
+    """Provider stopped generating before the response was complete."""
+
 
 def _create_completion(client, messages):
     """Create a completion with a cap, tolerating provider parameter names."""
@@ -21,7 +24,8 @@ def _create_completion(client, messages):
         attempts.append(dict(kw))
         other = "max_completion_tokens" if "max_tokens" in kw else "max_tokens"
         attempts.append({other: LLM_MAX_TOKENS})
-    attempts.append({})
+    if not attempts:
+        attempts.append({})
     last = None
     for kw in attempts:
         try:
@@ -29,9 +33,9 @@ def _create_completion(client, messages):
                 model=MODEL, messages=messages, **kw)
         except Exception as e:
             low = str(e).lower()
-            if any(k in low for k in ('max_tokens', 'max_completion_tokens',
-                                      'unsupported', 'unrecognized',
-                                      'unknown parameter')):
+            if (kw and any(k in low for k in ('max_tokens', 'max_completion_tokens'))
+                    and any(k in low for k in ('unsupported', 'unrecognized',
+                                              'unknown parameter', 'not supported'))):
                 last = e
                 print('[llm] cap param %r rejected; trying next option' % (kw,))
                 continue
@@ -44,7 +48,7 @@ def _maxtok_kwargs():
     if LLM_MAX_TOKENS <= 0:
         return {}
     param = ('max_completion_tokens'
-             if re.match(r'^(o\d|gpt-5)', str(MODEL)) else 'max_tokens')
+             if re.match(r'^(o\d|gpt-5)', str(MODEL).split('/')[-1]) else 'max_tokens')
     return {param: LLM_MAX_TOKENS}
 
 if not MODEL:
@@ -138,7 +142,10 @@ def complete(prompt) -> str:
     _log_response(resp, messages, time.monotonic() - started)
     _finish = getattr(resp.choices[0], 'finish_reason', None)
     if _finish == 'length':
-        print('[llm] WARNING: output hit the token cap (finish_reason=length) -- emitted code may be truncated')
+        raise IncompleteResponseError(
+            "Provider finish_reason=length: response was truncated. Nothing in that "
+            "response was executed. Retry with shorter Python and smaller strings; "
+            "split unfinished work across complete blocks.")
     return resp.choices[0].message.content or ""
 def estimate_cost_usd(prompt_tokens: int, output_tokens: int = 0) -> float:
     return (prompt_tokens / 1e6) * INPUT_COST_PER_MTOK + (output_tokens / 1e6) * OUTPUT_COST_PER_MTOK

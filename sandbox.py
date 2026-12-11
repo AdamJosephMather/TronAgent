@@ -22,14 +22,10 @@ import sys
 import traceback
 
 DEFAULT_TIME_LIMIT = 30
-# Fault-tolerant fence matching:
-# - python fence: case-insensitive language tag, and an UNCLOSED block is
-#   accepted (capture to end of response) so a response truncated mid-code
-#   still yields its code instead of vanishing.
-# - generic fence: still requires a closing ``` (an unclosed bare fence in
-#   prose is more likely decoration than code).
-_CODE_FENCE_RE = re.compile(r"```[ \t]*python[ \t]*\r?\n(.*?)(?:```|\Z)", re.DOTALL | re.IGNORECASE)
-_ANY_FENCE_RE = re.compile(r"```[^\n]*\r?\n(.*?)```", re.DOTALL)
+# Fence delimiters occupy whole lines; inline backticks are ordinary code.
+# Reject incomplete/multiple blocks before executing any side effects.
+_OPEN_FENCE_RE = re.compile(r"^[ \t]*```[ \t]*([^\n`]*)\r?\n", re.MULTILINE)
+_CLOSE_FENCE_RE = re.compile(r"^[ \t]*```[ \t]*\r?$", re.MULTILINE)
 _TIME_LIMIT_RE = re.compile(r"^\s*TIME_LIMIT\s*=\s*(\d+)\s*$")
 
 
@@ -41,15 +37,39 @@ def has_tool_call_markup(raw_response: str) -> bool:
     ))
 
 
+class CodeFormatError(ValueError):
+    """The response must be corrected before any code can run."""
+
+
 def extract_python(raw_response: str):
     """Pull the single fenced python block out of a raw response.
 
-    Returns None if the model emitted no code (end of turn). Tolerates
-    ```Python / ```py-style tag casing and an unclosed closing fence
-    (truncated responses).
+    Returns None if the model emitted no code (end of turn). Accepts
+    case-insensitive tags and legacy bare fences. Invalid Python fences raise
+    CodeFormatError so the harness can request a bounded correction.
     """
-    m = _CODE_FENCE_RE.search(raw_response) or _ANY_FENCE_RE.search(raw_response)
-    return m.group(1).strip() if m else None
+    blocks = []
+    position = 0
+    while True:
+        opening = _OPEN_FENCE_RE.search(raw_response, position)
+        if opening is None:
+            break
+        closing = _CLOSE_FENCE_RE.search(raw_response, opening.end())
+        tag = opening.group(1).strip().lower()
+        if closing is None:
+            if tag in ('python', 'py'):
+                raise CodeFormatError(
+                    "Output format error: unclosed Python fence; your code was likely "
+                    "truncated — keep blocks short. Nothing in that response was executed. "
+                    "Reissue the action as exactly one complete fenced Python block.")
+            break
+        blocks.append(raw_response[opening.end():closing.start()].strip())
+        position = closing.end()
+    if len(blocks) > 1:
+        raise CodeFormatError(
+            "Output format error: multiple code blocks. Nothing in that response was "
+            "executed. Reissue the action as exactly one fenced Python block.")
+    return blocks[0] if blocks else None
 
 
 def extract_time_limit(code: str) -> tuple[str, int]:

@@ -39,7 +39,8 @@ def test_complete_logs_provider_metadata(tmp_path, monkeypatch, content):
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,private"}},
         ]},
     ]
-    assert llm.complete(prompt) == (content or "")
+    with pytest.raises(llm.IncompleteResponseError, match="finish_reason=length"):
+        llm.complete(prompt)
     text = path.read_text(encoding="utf-8")
     record = json.loads(text)
     assert record["request_id"] == "request-123"

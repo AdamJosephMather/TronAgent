@@ -64,6 +64,24 @@ Empty responses, empty Python blocks, and unsupported tool-call markup trigger
 up to two consecutive format retries. If those retries fail, Tron records an
 error and stops the turn instead of treating the response as completion.
 
+Fences must open and close on their own lines. Inline backticks inside Python
+strings are safe. Multiple blocks and unclosed Python fences are rejected before
+anything runs. Provider responses marked `finish_reason=length` are also rejected
+before execution and retried with instructions to emit shorter code. An explicit
+`TRON_LLM_MAX_TOKENS` cap is preserved even when trying another parameter name.
+
+Every executed block normally prompts another model call. A successful block
+containing only `done_with()` calls with literal arguments ends the run when no
+new messages are queued, preventing repeated housekeeping. Combine compaction
+with useful work if the task must continue. The harness tracks new input from
+messaging plugins until a `say()` returns `sent`; attempts to finish or only
+compact without replying receive a bounded correction. Scheduler callbacks do
+not require a reply. Failed runs notify messaging plugins still awaiting replies.
+
+Plugin methods are loaded once at startup. Restart after editing them. The
+system prompt explains proxy introspection, `ERROR:` results, delivery status,
+Windows subprocess quoting, short code, and behavior checks after self-edits.
+
 Python runs have a 30-second default limit. A leading `TIME_LIMIT = 90` line
 changes that run's limit to 90 seconds. Each model response gets a fresh Python
 namespace, so use files for data that needs to survive between runs. A request

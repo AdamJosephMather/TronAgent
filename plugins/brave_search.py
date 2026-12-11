@@ -207,7 +207,7 @@ def _extract_trafilatura(html_text: str, url: str):
         )
     except Exception:
         return None, None
-    return text, None
+    return None, text
 
 
 def _extract_bs4(html_text: str):

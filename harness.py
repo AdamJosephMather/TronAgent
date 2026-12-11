@@ -15,6 +15,7 @@ import queue
 import sys
 import threading
 import traceback
+import ast
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -29,6 +30,46 @@ MAX_FORMAT_RETRIES = 2
 PLUGINS_DIR = os.path.join(HERE, "plugins")
 STATE_DIR = os.path.join(HERE, "state")
 SESSION_FILE = os.path.join(STATE_DIR, "session.jsonl")
+
+
+_TRUNC_MARKERS = ('unterminated string literal', 'unexpected eof',
+                  'was never closed', 'unexpected end of file')
+
+
+def _annotate_truncation(err):
+    """Offer a possibility, not a diagnosis: malformed code can look truncated."""
+    if err and 'SyntaxError' in err and any(m in err.lower() for m in _TRUNC_MARKERS):
+        return err + (
+            "\n\n[harness] Your code was likely truncated — keep blocks short. "
+            "Check quotes and brackets, and avoid long multi-line string literals.")
+    return err
+
+
+def _only_compaction(code):
+    """Recognize standalone done_with(literal_ids) calls without other work."""
+    def is_compaction(call):
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                and call.func.id == 'done_with' and not call.keywords):
+            return False
+        for arg in call.args:
+            ast.literal_eval(arg)
+        return True
+
+    try:
+        body = ast.parse(code).body
+        for stmt in body:
+            if not isinstance(stmt, ast.Expr):
+                return False
+            call = stmt.value
+            if is_compaction(call):
+                continue
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id == 'print' and not call.keywords and call.args
+                    and all(is_compaction(arg) for arg in call.args)):
+                return False
+        return bool(body)
+    except (SyntaxError, ValueError, TypeError):
+        return False
 
 
 class PluginAPI:
@@ -70,6 +111,7 @@ class Harness:
         self.message_queue = queue.Queue()
         self.shutdown_event = threading.Event()
         self.plugins = {}  # name -> module
+        self.pending_replies = set()  # messaging plugins with new user input
         self.debug = os.environ.get("TRON_DEBUG") == "1"
         # Harness state: idle | thinking | running. Plugins observe via api.on_state_change.
         self.state = "idle"
@@ -168,12 +210,33 @@ class Harness:
             if fn is None:
                 return f"ERROR: plugin '{plugin_name}' has no method '{method}'"
             try:
-                return fn(*args, **kwargs)
+                result = fn(*args, **kwargs)
+                if method == "say" and result == "sent":
+                    self.pending_replies.discard(plugin_name)
+                return result
             except Exception:
                 return "ERROR: " + traceback.format_exc()
         return f"ERROR: unknown op {op}"
 
     # ----------------------------------------------------------- main loop
+
+    def add_inbound(self, plugin, content):
+        msg_id = self.session.add(f"plugins/{plugin}", content)
+        mod = self.plugins.get(plugin)
+        if mod is not None and "say" in context_mod.plugin_fns(mod):
+            self.pending_replies.add(plugin)
+        return msg_id
+
+    def require_replies(self):
+        if not self.pending_replies:
+            return False
+        self.session.add("system", {"error": (
+            "User-facing reply still required via "
+            + ", ".join(f"{name}.say(...)" for name in sorted(self.pending_replies))
+            + ". Housekeeping and plain text are not delivered. Send the user a "
+            "reply before ending; do not repeat messages already reported sent."
+        )})
+        return True
 
     def drain_queue(self) -> list:
         """Pull every currently-pending plugin message into the session."""
@@ -186,11 +249,12 @@ class Harness:
             if plugin is None:  # shutdown sentinel
                 self.shutdown_event.set()
                 return batch
-            msg_id = self.session.add(f"plugins/{plugin}", content)
+            msg_id = self.add_inbound(plugin, content)
             batch.append(msg_id)
 
     def run_model_turns(self):
         format_failures = 0
+        reply_failures = 0
         try:
             for turn in range(MAX_MODEL_TURNS):
                 # Pick up any messages that arrived while we were thinking or
@@ -202,11 +266,26 @@ class Harness:
                 if self.debug:
                     print(f"\n[debug turn {turn}]\n{json.dumps(prompt, ensure_ascii=False)}\n[/debug]\n")
                 self.set_state("thinking")
-                raw = llm.complete(prompt)
+                try:
+                    raw = llm.complete(prompt)
+                except llm.IncompleteResponseError as exc:
+                    format_failures += 1
+                    self.session.add("system", {"error": str(exc)})
+                    if format_failures > MAX_FORMAT_RETRIES:
+                        raise RuntimeError("Model repeatedly returned truncated responses") from exc
+                    continue
                 if self.debug:
                     print(f"[debug model]\n{raw}\n[/debug]")
 
-                code = sandbox.extract_python(raw)
+                try:
+                    code = sandbox.extract_python(raw)
+                except sandbox.CodeFormatError as exc:
+                    self.session.log_model_raw(raw)
+                    format_failures += 1
+                    self.session.add("system", {"error": str(exc)})
+                    if format_failures > MAX_FORMAT_RETRIES:
+                        raise RuntimeError("Model repeatedly emitted invalid Python fences") from exc
+                    continue
                 if not raw.strip() or (code is not None and not code.strip()):
                     self.session.log_model_raw(raw)
                     format_failures += 1
@@ -246,6 +325,11 @@ class Harness:
                     # turn-end is never invisible. Logged as t='model_raw',
                     # which is NOT part of the model's context.
                     self.session.log_model_raw(raw)
+                    if self.require_replies():
+                        reply_failures += 1
+                        if reply_failures > MAX_FORMAT_RETRIES:
+                            raise RuntimeError("Model ended without delivering a user-facing reply")
+                        continue
                     print(f"[harness] turn ended with no python block (raw {len(raw)} chars); logged as model_raw")
                     return  # model finished the turn
 
@@ -263,7 +347,16 @@ class Harness:
                         "hit_time_limit": result["hit_time_limit"],
                     },
                 )
-            print("[harness] hit MAX_MODEL_TURNS, ending turn")
+                if (_only_compaction(code) and not result['error']
+                        and not result['hit_time_limit'] and not self.drain_queue()):
+                    if self.require_replies():
+                        reply_failures += 1
+                        if reply_failures > MAX_FORMAT_RETRIES:
+                            raise RuntimeError("Model compacted repeatedly without replying")
+                        continue
+                    print("[harness] compaction-only block completed; ending turn")
+                    return
+            raise RuntimeError("Model turn limit reached before completion")
         finally:
             self.set_state("idle")
 
@@ -277,31 +370,19 @@ class Harness:
             try:
                 # Preserve FIFO order: putting this message back moves it behind
                 # any messages that arrived since get().
-                self.session.add(f"plugins/{batch[0]}", batch[1])
+                self.add_inbound(batch[0], batch[1])
                 self.run_model_turns()
             except Exception:
                 self.session.add("system", {"error": traceback.format_exc()})
                 print(f"[harness] turn failed:\n{traceback.format_exc()}")
+                for name in sorted(self.pending_replies):
+                    status = self.handle_sandbox_request(
+                        "call", name, "say",
+                        ("I couldn't complete this request because the agent run failed. "
+                         "The harness recorded the error for diagnosis.",), {})
+                    print(f"[harness] failure notification via {name}: {status}")
         print("[harness] shutting down")
 
 
 if __name__ == "__main__":
     Harness().run()
-
-
-_TRUNC_MARKERS = ('unterminated string literal', 'unexpected eof',
-                   'was never closed', 'unexpected end of file')
-
-
-def _annotate_truncation(err):
-    """Turn a cut-off-code SyntaxError into an actionable instruction."""
-    if not err:
-        return err
-    low = err.lower()
-    if any(m in low for m in _TRUNC_MARKERS):
-        return err + (
-            "\n\n[harness] Your emitted code looks CUT OFF (truncated), not buggy. "
-            "Re-do the same action with SHORTER code: split it across several turns, "
-            "avoid long multi-line string literals, and write long text to a file "
-            "then read it back.")
-    return err

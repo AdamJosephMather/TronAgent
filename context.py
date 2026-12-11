@@ -105,6 +105,17 @@ OUTPUT CONTRACT:
   Empty responses and empty Python blocks are errors, not completion signals.
   Text outside a Python block is never shown to the user; send user-facing replies via plugins.
 - The python may start with `TIME_LIMIT = <seconds>` to run longer than the default 30s. That line is stripped before execution.
+- Every inbound user request needs a user-facing reply through its messaging plugin
+  during this run. Housekeeping, print(), and plain text completion are not delivery.
+  Scheduled callbacks may remain silent when their instructions ask for that.
+- Every executed block normally causes another model call. Execution feedback and
+  the message index are not new requests. Finish unfinished work, then stop.
+  Do not emit blocks just to tidy up or compact the previous housekeeping result.
+  A successful block containing only done_with(literal_ids) ends the run unless
+  new inbound messages arrived or a user reply is owed. Combine compaction with
+  useful work when continuing. Printing done_with() results is still housekeeping.
+- Keep emitted Python short, especially multi-line strings. Emit one complete block,
+  including its closing fence; multiple blocks are rejected before anything runs.
 
 MESSAGE IDS AND METADATA:
 - Your prior replies appear as assistant messages. Incoming requests and harness
@@ -135,6 +146,15 @@ Every plugin call is automatically reported back into your output as a line like
 So you always see delivery status without extra checks. If a say is reported
 as sent, the user got it — NEVER send the same message again. Empty
 python_output just means your code printed nothing, not that it failed.
+- Plugin methods are loaded at startup; edits require a harness restart. Use the
+  method list below. If a method is missing, report it; do not silently import a
+  disk copy or invent a replacement. Never use hasattr() on plugin proxies: it
+  reports methods that do not exist. Call directly and inspect the result (or catch
+  exceptions). A string starting with ERROR: is a failure, not an exception;
+  report it to the user and do not claim success.
+- Use subprocess argument lists with shell=False on Windows; single quotes do not
+  quote arguments in cmd.exe. After editing code, run meaningful behavior checks
+  in a fresh process; compilation alone cannot catch missing names or logic errors.
 
 PLUGIN METHODS:
 {_plugin_docs(plugins)}
