@@ -101,6 +101,30 @@ in the harness process; terminating a worker does not undo their effects.
 | `scheduler` | Queue callbacks at a time or on a recurring schedule. |
 | `google` | Connect Google accounts and work with Gmail and Calendar. |
 
+The `tronchat` plugin serves the native Android **Tron** companion in the sibling
+`../../TronChat` project. It supports password-authenticated text and images in
+both directions, persistent history, typing state, and optional Firebase push.
+It generates a password in `state/tronchat/password.txt` on first startup and
+listens on port 8766 (`TRONCHAT_HOST` / `TRONCHAT_PORT` override the listener).
+Use native TLS or an HTTPS reverse proxy for internet access; DuckDNS alone does
+not provide TLS or port forwarding. Native TLS reads private `state/tronchat/tls.json`
+(`cert_file` and `key_file`), or `TRONCHAT_TLS_CERT` and `TRONCHAT_TLS_KEY`.
+Existing certificate files are reloaded after renewal without interrupting active
+connections. Incomplete or invalid configured TLS does not fall back to HTTP.
+Incoming messages use the same harness contract as
+Telegram; replies use `tronchat.say(text)` or
+`tronchat.send_photo(path, caption=None)`. Outgoing messages persist for offline
+devices. Firebase is optional: set `TRONCHAT_FIREBASE_CREDENTIALS` to a private
+service-account JSON path (or install `state/tronchat/firebase-service-account.json`)
+and configure the Android project before rebuilding.
+Android app version 1.2 uses Firebase alerts and finite foreground history fetches;
+it has no permanent connection, polling loop, or ongoing foreground-service
+notification. Push payloads contain a generic notification and message ID; long
+text and images stay behind the authenticated HTTPS API. The app fetches history
+on open, after sending, on a foreground Firebase callback, or on manual refresh.
+See the companion project's README for connection, build, signing, and Firebase
+instructions. Server image validation requires Pillow.
+
 The harness discovers `.py` files in `plugins/`, excluding files beginning with
 `_` and the documentation-only `base.py`. To disable plugins for one deployment,
 create `state/disabled_plugins.txt` with one plugin name per line. Blank lines
