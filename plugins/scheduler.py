@@ -291,15 +291,68 @@ def _save():
 
 
 def _load():
+    """Read state from disk. Returns True if a state file was present."""
     global _state
     try:
         with open(STATE_PATH, "r", encoding="utf-8") as f:
             _state = json.load(f)
+        return True
     except FileNotFoundError:
         _state = {}
+        return False
     except Exception:
         print(f"[scheduler] could not read {STATE_PATH}:\n{traceback.format_exc()}")
         _state = {}
+        return True  # present but unreadable: never re-seed over it
+
+
+# ------------------------------------------------------- default routines
+
+_DAILY_CONSOLIDATION_MSG = """DAILY CONSOLIDATION (fires daily at 00:00). SILENT pass - send NO message to the user.
+If memory/consolidation.md exists in this instance, follow it exactly and stop here.
+Otherwise follow these steps:
+
+0) DEFER IF MID-CONVERSATION. If the most recent user message is within ~30 minutes of now,
+   do NOT consolidate. Schedule a one-shot callback ~30 min out (callback_id like
+   `defer-YYYYMMDD-HHMM`) with these same instructions, and stay silent.
+1) WRITE FIRST. Append a dated section to memory/daily/YYYY-MM-DD.md: what happened, decisions
+   made, what changed, what is still open. Update the relevant project file in memory/
+   (accounts, ops, plugins, gotchas, personal, or a new memory/<project>.md). Update
+   memory/tasks.md with anything open, promised, or awaiting the user. The day must be
+   reconstructable from memory/, not from context.
+2) BREADCRUMBS. Make sure memory/global.md indexes it: a new file gets a line in its
+   'Memory files' section, an important new fact gets a line in the relevant section.
+   Rule: if it could not be FOUND later, it does not exist.
+3) EVICT SECOND, only after writing. Keep the last few turns and anything with an OPEN LOOP
+   (a question you asked, a pending decision, something you said you would do later). Evict
+   your own python_output echoes, read-only command output, failed attempts and completed
+   threads whose outcome is written down.
+4) STAY SILENT. Never evict anything not already written down. Lossy is the point.
+   If a step fails, note it in memory/daily/ and stay silent anyway."""
+
+# Seeded ONCE, when the scheduler database is first created. After that they are
+# ordinary callbacks: an agent (or the user) can cancel or edit them with
+# scheduler.cancel() / scheduler.schedule(), and they stay gone across restarts.
+DEFAULT_CALLBACKS = [
+    {
+        "callback_id": "daily-consolidation",
+        "message": _DAILY_CONSOLIDATION_MSG,
+        "daily_at": "00:00",
+        "catch_up": True,
+    },
+]
+
+
+def _seed_defaults():
+    """Register the default routines into a brand-new database. Returns count."""
+    seeded = 0
+    for spec in DEFAULT_CALLBACKS:
+        res = schedule(**dict(spec))
+        if res.startswith("ERROR"):
+            print(f"[scheduler] could not seed default callback: {res}")
+        else:
+            seeded += 1
+    return seeded
 
 
 # ------------------------------------------------------------ model-facing
@@ -421,6 +474,9 @@ def harnessStartup(api):
     global _api
     _api = api
     os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-    _load()
+    fresh = not _load()
+    if fresh:
+        n = _seed_defaults()
+        print(f"[scheduler] fresh database: seeded {n} default callback(s)")
     threading.Thread(target=_loop, daemon=True, name="scheduler").start()
     print(f"[scheduler] started with {len(_state)} callback(s)")
