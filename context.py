@@ -111,7 +111,7 @@ OUTPUT CONTRACT:
 - Every executed block normally causes another model call. Execution feedback and
   the message index are not new requests. Finish unfinished work, then stop.
   Do not emit blocks just to tidy up or compact the previous housekeeping result.
-  A successful block containing only done_with(literal_ids) ends the run unless
+  A successful block containing only done_with(literal_ids, literal_note) ends the run unless
   new inbound messages arrived or a user reply is owed. Combine compaction with
   useful work when continuing. Printing done_with() results is still housekeeping.
 - Keep emitted Python short, especially multi-line strings. Emit one complete block,
@@ -131,7 +131,14 @@ MESSAGE IDS AND METADATA:
 INSIDE YOUR PYTHON YOU HAVE:
 - read(msg_id)           load a message's full content, including ones you compacted away.
                          (read() on a compacted image message puts it back in your context.)
-- done_with([msg_ids])   compact messages out of your context when you no longer need them in full.
+- done_with([msg_ids], note)
+                         compact messages out of your context when you no longer need them in full.
+                         `note` is REQUIRED and is your only record of what you removed: say what
+                         those messages contained or did, so you don't repeat an action you already
+                         took (e.g. "sent Adam the reminder; callback remind-razor set for Wed").
+                         Keep it short - a breadcrumb, NOT a full index of the removed content;
+                         long-lived facts belong in memory/ files. It appears in your context as a
+                         message (from 'compaction') and survives restarts. Too long or empty = ERROR.
                          Images are messages too: they get ids and compact like anything else.
 - view_image(path)       add an image file from disk to your context as a new message (with an id).
                          You will see it in your prompt on your next turn.
@@ -233,6 +240,18 @@ def _conversation_message(msg: dict) -> dict:
         else:
             text = str(content)
         return {"role": "assistant", "content": text}
+
+    if msg["from"] == "compaction":
+        # The model's own breadcrumb for messages it compacted away. Not an
+        # inbound request, and not a full index - just enough not to repeat.
+        note = content.get("note", "") if isinstance(content, dict) else str(content)
+        ids = content.get("evicted_ids", []) if isinstance(content, dict) else []
+        return {"role": "user", "content": (
+            "COMPACTED HISTORY - your own note, NOT a user request "
+            "(harness metadata, like the message index).\n"
+            f"You compacted message ids {ids}. Your note:\n{note}\n"
+            "(Breadcrumb only, not the removed content: reload any id with read(id).)"
+        )}
 
     if msg["from"] == "system":
         if isinstance(content, dict) and "python_output" in content:

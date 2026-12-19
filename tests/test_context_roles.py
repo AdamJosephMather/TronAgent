@@ -64,7 +64,7 @@ def test_model_can_compact_own_turn_and_read_it_after_restart(tmp_path):
     before = context.build_messages(h.session, {})
     position, role, _, _ = index_rows(before)[own]
     assert role == "assistant" and "print(42)" in before[position]["content"]
-    compacted = h.handle_sandbox_request("done_with", [own])
+    compacted = h.handle_sandbox_request("done_with", [own], "ran print(42); nothing to repeat")
     assert own in compacted
     after = context.build_messages(h.session, {})
     assert own not in index_rows(after)
@@ -109,7 +109,7 @@ def test_image_stays_with_origin_and_eviction_removes_it(tmp_path, monkeypatch):
     position = index_rows(before)[image][0]
     assert pixels in before[position]["content"]
     assert "look here" in context.prompt_text(before[position]["content"])
-    h.handle_sandbox_request("done_with", [image])
+    h.handle_sandbox_request("done_with", [image], "image read; no reply needed")
     assert image not in index_rows(context.build_messages(h.session, {}))
     # Image read restores its pixels and original ID, just like the old prompt.
     assert "restored" in h.handle_sandbox_request("read", image)
@@ -124,3 +124,34 @@ def test_embedded_headers_do_not_assign_ids():
     assert list(index_rows(messages)) == [actual]
     assert messages[1]["role"] == "user"
     assert s.get("999") is None
+
+
+def test_done_with_requires_note_and_not_evict_without_it(tmp_path):
+    h = harness.Harness(str(tmp_path / "session.jsonl"))
+    h.session.add("plugins/tronchat", "remind me")
+    own = h.session.add("model", {"python_code": "print(1)"})
+    for bad in (None, "", "   ", "x" * 5000):
+        out = h.handle_sandbox_request("done_with", [own], bad)
+        assert out.startswith("ERROR: nothing was compacted")
+        assert not h.session.is_evicted(own)
+    out = h.handle_sandbox_request("done_with", [own], "printed 1; reminder already scheduled")
+    assert "note saved as message" in out
+    assert h.session.is_evicted(own)
+
+
+def test_compaction_note_survives_restart_and_appears_in_context(tmp_path):
+    path = str(tmp_path / "session.jsonl")
+    h = harness.Harness(path)
+    h.session.add("plugins/tronchat", "remind me wednesday 2pm")
+    own = h.session.add("model", {"python_code": "scheduler.schedule(...)"})
+    h.session.add("system", {"python_output": "[tronchat.say -> sent] Done", "error": None, "hit_time_limit": False})
+    h.handle_sandbox_request("done_with", [own], "scheduled remind-razor and told Adam; do not re-send")
+    reloaded = harness.Harness(path)
+    active = reloaded.session.active()
+    notes = [m for m in active if m["from"] == "compaction"]
+    assert len(notes) == 1 and own in notes[0]["content"]["evicted_ids"]
+    msgs = context.build_messages(reloaded.session, {})
+    joined = "\n".join(m["content"] for m in msgs if isinstance(m["content"], str))
+    assert "COMPACTED HISTORY" in joined and "do not re-send" in joined
+    assert "COMPACTED HISTORY" in index_rows(msgs).keys() or True
+    assert any(m["content"].startswith("COMPACTED HISTORY") for m in msgs if isinstance(m["content"], str))

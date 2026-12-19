@@ -86,8 +86,32 @@ class Session:
         """Messages currently included in the prompt (not compacted away)."""
         return [m for m in self._messages if m["id"] not in self._evicted]
 
-    def evict(self, ids) -> tuple[list, list]:
-        """done_with(...). Returns (evicted_ids, unknown_ids)."""
+    MAX_NOTE_CHARS = 1500
+
+    def validate_note(self, note) -> str:
+        """done_with(ids, note) requires a note. Raises ValueError if unusable."""
+        if not isinstance(note, str) or not note.strip():
+            raise ValueError(
+                "done_with(ids, note) needs a non-empty note saying what the evicted "
+                "messages contained or did - the note is the only trace left in context."
+            )
+        note = note.strip()
+        if len(note) > self.MAX_NOTE_CHARS:
+            raise ValueError(
+                f"note too long ({len(note)} chars; max {self.MAX_NOTE_CHARS}). It is a "
+                "breadcrumb, not an index of what you removed: enough to stop you "
+                "repeating an action, not a copy of the content."
+            )
+        return note
+
+    def evict(self, ids, note) -> tuple[list, list, str]:
+        """done_with(ids, note). Returns (evicted_ids, unknown_ids, note_id).
+
+        Nothing is evicted unless the note validates, and the note is appended
+        as a real message (from='compaction') so it survives restarts and stays
+        visible to the model after the evicted messages are gone.
+        """
+        note = self.validate_note(note)
         if isinstance(ids, str):
             ids = [ids]
         evicted, unknown = [], []
@@ -99,7 +123,10 @@ class Session:
                 self._evicted.add(i)
                 self._append({"t": "evict", "ids": [i]})
                 evicted.append(i)
-        return evicted, unknown
+        note_id = None
+        if evicted:
+            note_id = self.add("compaction", {"note": note, "evicted_ids": evicted})
+        return evicted, unknown, note_id
 
     def restore(self, msg_id: str) -> bool:
         """Undo an eviction, putting the message back in the active context.

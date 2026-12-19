@@ -127,8 +127,8 @@ def _worker(code: str, plugin_names, request_q, response_q, result_q):
     def read(msg_id):
         return _call(("read", (msg_id,)))
 
-    def done_with(ids):
-        return _call(("done_with", (ids,)))
+    def done_with(ids, note=None):
+        return _call(("done_with", (ids, note)))
 
     def view_image(path):
         return _call(("view_image", (path,)))

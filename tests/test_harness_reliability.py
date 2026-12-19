@@ -87,7 +87,7 @@ def test_invalid_fence_retries_are_bounded(tmp_path, monkeypatch):
     assert len(h.session.active()) == harness.MAX_FORMAT_RETRIES + 1
 
 
-@pytest.mark.parametrize('code', ['done_with([])', 'print(done_with([]))'])
+@pytest.mark.parametrize('code', ['done_with([], "sent the reply")', 'print(done_with([], "sent the reply"))'])
 def test_compaction_only_stops_without_another_model_call(tmp_path, monkeypatch, code):
     h = harness.Harness(str(tmp_path / 'session.jsonl'))
     count = []
@@ -108,7 +108,7 @@ def test_compaction_does_not_drop_new_inbound_messages(tmp_path, monkeypatch):
 
     def complete(prompt):
         prompts.append(prompt)
-        return '```python\ndone_with([])\n```' if len(prompts) == 1 else 'Finished.'
+        return '```python\ndone_with([], "note")\n```' if len(prompts) == 1 else 'Finished.'
 
     def run(*args, **kwargs):
         h.message_queue.put(('terminal', 'new request'))
@@ -147,7 +147,7 @@ def test_ending_without_reply_gets_correction_then_delivery(tmp_path, monkeypatc
 
 def test_compaction_cannot_silence_unanswered_user(tmp_path, monkeypatch):
     h = messaging_harness(tmp_path)
-    monkeypatch.setattr(llm, 'complete', lambda prompt: '```python\ndone_with([])\n```')
+    monkeypatch.setattr(llm, 'complete', lambda prompt: '```python\ndone_with([], "note")\n```')
     with pytest.raises(RuntimeError, match='compacted repeatedly without replying'):
         h.run_model_turns()
     assert h.pending_replies == {'terminal'}

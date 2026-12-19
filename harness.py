@@ -198,8 +198,16 @@ class Harness:
                 f"(you'll see it next turn; compact with done_with(['{msg_id}']))"
             )
         if op == "done_with":
-            evicted, unknown = self.session.evict(args[0])
-            return f"compacted {evicted}" + (f" (unknown ids: {unknown})" if unknown else "")
+            ids, note = args[0], args[1] if len(args) > 1 else None
+            try:
+                evicted, unknown, note_id = self.session.evict(ids, note)
+            except ValueError as exc:
+                return f"ERROR: nothing was compacted. {exc}"
+            if not evicted:
+                return f"ERROR: nothing was compacted (unknown ids: {unknown})."
+            return (f"compacted {evicted}"
+                    + (f" (unknown ids: {unknown})" if unknown else "")
+                    + f"; note saved as message {note_id}")
         if op == "call":
             plugin_name, method, args, kwargs = args
             mod = self.plugins.get(plugin_name)
