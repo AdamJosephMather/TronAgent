@@ -26,6 +26,20 @@ _pushes = queue.Queue(maxsize=1000)
 _rate_lock = threading.Lock()
 _attempts = {}
 _MAX_BODY = 12 * 1024 * 1024
+_REQ_LOG = _ROOT / "requests.log"
+
+
+def _log_request(method, path, status, ms, address, extra=""):
+    """One line per request: no headers, no creds, no bodies, no query strings."""
+    try:
+        if _REQ_LOG.exists() and _REQ_LOG.stat().st_size > 400_000:
+            _REQ_LOG.write_text("", encoding="utf-8")
+        line = f"{time.strftime('%H:%M:%S')} {address} {method} {path} -> {status} {ms}ms {extra}\n"
+        with open(_REQ_LOG, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError:
+        pass
+
 
 
 def _db():
@@ -178,8 +192,28 @@ class _Handler(_http.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Never log credentials, message bodies, or URL query strings.
 
+    def _note(self, status, extra=""):
+        try:
+            path = urlsplit(self.path).path
+            ms = int((time.monotonic() - getattr(self, "_t0", time.monotonic())) * 1000)
+            _log_request(self.command, path, status, ms, self.client_address[0], extra)
+        except Exception:
+            pass
+
+    def handle_one_request(self):
+        # A phone dropping mid-response is normal on a mobile link; never print a traceback.
+        try:
+            super().handle_one_request()
+        except (OSError, ssl.SSLError) as error:
+            self.close_connection = True
+            try:
+                self._note(0, f"dropped {type(error).__name__}")
+            except Exception:
+                pass
+
     def setup(self):
         super().setup()
+        self._t0 = time.monotonic()
         self.connection.settimeout(35)
 
     def _json(self, status, value):
@@ -191,6 +225,7 @@ class _Handler(_http.BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
+        self._note(status, f"{len(data)}B")
 
     def _authorized(self):
         address = self.client_address[0]
@@ -253,7 +288,12 @@ class _Handler(_http.BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "private, max-age=86400")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.wfile.write(data)
+            except (OSError, ssl.SSLError) as error:
+                self._note(200, f"media aborted by client after {len(data)}B: {type(error).__name__}")
+                return
+            self._note(200, f"media {len(data)}B")
         else:
             self._json(404, {"error": "Not found"})
 
