@@ -64,6 +64,10 @@ repository's `.gitignore` excludes the secret files and runtime state.
 Empty responses, empty Python blocks, and unsupported tool-call markup trigger
 up to two consecutive format retries. If those retries fail, Tron records an
 error and stops the turn instead of treating the response as completion.
+One complete DSML `python` or `python_code` call containing a single non-empty,
+syntactically valid fenced Python block is recovered automatically. The original
+response is retained in the session log. Incomplete or ambiguous wrappers still
+require a corrected response.
 
 Fences must open and close on their own lines. Inline backticks inside Python
 strings are safe. Multiple blocks and unclosed Python fences are rejected before

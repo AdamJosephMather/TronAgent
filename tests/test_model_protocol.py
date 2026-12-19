@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import context
 import harness
 import llm
+import sandbox
 from session import Session
 
 
@@ -18,6 +19,56 @@ DSML = (
     '<｜DSML｜parameter name="code" string="true">print(42)'
     '</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜calls>'
 )
+
+
+def wrapped(code, parameter=True):
+    block = '```python\n' + code + '\n```'
+    if parameter:
+        block = '<｜DSML｜parameter name="code" string="true">' + block + '\n</｜DSML｜parameter>'
+    return '<｜DSML｜calls>\n<｜DSML｜invoke name="python">\n' + block + '\n</｜DSML｜invoke>\n</｜DSML｜calls>'
+
+
+@pytest.mark.parametrize('parameter', [True, False])
+@pytest.mark.parametrize('spacing', ['', ' ', '\t'])
+def test_recovers_single_complete_python_call(parameter, spacing):
+    raw = wrapped('print(42)', parameter).replace('DSML｜', 'DSML｜' + spacing)
+    assert sandbox.extract_python(raw) == 'print(42)'
+
+
+@pytest.mark.parametrize('raw', [
+    wrapped('print('), wrapped(''),
+    wrapped('print(1)') + wrapped('print(2)'),
+    wrapped('print(1)').replace('name="python"', 'name="shell"'),
+    wrapped('print(1)').replace('</｜DSML｜calls>', ''),
+    wrapped('print(1)').replace('</｜DSML｜parameter>', ''),
+    wrapped('print(1)').replace('```python', '```javascript'),
+    wrapped('print(1)\n```\n```python\nprint(2)'),
+])
+def test_rejects_ambiguous_or_incomplete_wrappers(raw):
+    with pytest.raises(sandbox.CodeFormatError):
+        sandbox.extract_python(raw)
+
+
+def test_markup_in_python_string_is_preserved():
+    code = 'print(\'<｜DSML｜calls>\')'
+    assert sandbox.extract_python('```python\n' + code + '\n```') == code
+
+
+def test_recovered_wrapper_executes_once_and_retains_raw_response(tmp_path, monkeypatch):
+    h = harness.Harness(str(tmp_path / 'session.jsonl'))
+    raw = wrapped('print(42)')
+    responses = iter([raw, 'Finished.'])
+    executed = []
+    monkeypatch.setattr(llm, 'complete', lambda prompt: next(responses))
+
+    def run(code, *args, **kwargs):
+        executed.append(code)
+        return {'output': '42', 'error': None, 'hit_time_limit': False}
+
+    monkeypatch.setattr(sandbox, 'run', run)
+    h.run_model_turns()
+    assert executed == ['print(42)']
+    assert h.session.active()[0]['content']['raw_response'] == raw
 
 
 def test_api_receives_system_role_and_images(monkeypatch, tmp_path):

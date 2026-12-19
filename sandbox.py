@@ -13,6 +13,7 @@ Time limit: default 30s. If the model's first line is `TIME_LIMIT = <n>`,
 we strip it and use n seconds instead.
 """
 
+import ast
 import io
 import multiprocessing
 import os
@@ -41,6 +42,36 @@ class CodeFormatError(ValueError):
     """The response must be corrected before any code can run."""
 
 
+def _unwrap_python_call(raw):
+    """Accept one complete DSML Python call, without guessing missing content."""
+    match = re.fullmatch(
+        r'\s*<｜DSML｜\s*calls>\s*'
+        r'<｜DSML｜\s*invoke name="(?:python|python_code)">\s*'
+        r'(?:<｜DSML｜\s*parameter name="code"(?: string="true")?>\s*)?'
+        r'(?P<block>```(?:python|py)\s*\n[\s\S]*?\n```)[ \t\r\n]*'
+        r'(?:</｜DSML｜\s*parameter>\s*)?'
+        r'</｜DSML｜\s*invoke>\s*</｜DSML｜\s*calls>\s*', raw)
+    if match:
+        block = match.group('block')
+        # Optional parameter tags must be paired; no extra calls or parameters.
+        outside = re.sub(r'(<\/?｜DSML｜)\s+', r'\1', raw.replace(block, '', 1))
+        if (outside.count('<｜DSML｜parameter ') ==
+                outside.count('</｜DSML｜parameter>') and
+                outside.count('<｜DSML｜invoke ') == 1):
+            code = extract_python(block)
+            if code and code.strip():
+                try:
+                    ast.parse(code)
+                except SyntaxError:
+                    pass
+                else:
+                    return code
+    raise CodeFormatError(
+        "Output format error: unsupported or ambiguous tool-call wrapper. "
+        "Nothing in that response was executed. Reissue the action as exactly "
+        "one complete fenced Python block, without tool-call markup.")
+
+
 def extract_python(raw_response: str):
     """Pull the single fenced python block out of a raw response.
 
@@ -48,6 +79,15 @@ def extract_python(raw_response: str):
     case-insensitive tags and legacy bare fences. Invalid Python fences raise
     CodeFormatError so the harness can request a bounded correction.
     """
+    # Inspect protocol markup outside code only: strings in Python may contain it.
+    outside = raw_response
+    opening = _OPEN_FENCE_RE.search(raw_response)
+    if opening:
+        closing = _CLOSE_FENCE_RE.search(raw_response, opening.end())
+        if closing:
+            outside = raw_response[:opening.start()] + raw_response[closing.end():]
+    if has_tool_call_markup(outside) and opening:
+        return _unwrap_python_call(raw_response)
     blocks = []
     position = 0
     while True:
