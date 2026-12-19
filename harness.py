@@ -23,9 +23,12 @@ sys.path.insert(0, HERE)
 import context as context_mod  # noqa: E402
 import llm  # noqa: E402
 import sandbox  # noqa: E402
+import tronsecrets  # noqa: E402
 from session import Session  # noqa: E402
 
-MAX_MODEL_TURNS = 64  # safety valve against infinite python loops
+MAX_MODEL_TURNS = getattr(tronsecrets, "MAX_MODEL_TURNS", 512)
+if type(MAX_MODEL_TURNS) is not int or MAX_MODEL_TURNS < 1:
+    raise ValueError("tronsecrets.MAX_MODEL_TURNS must be a positive integer")
 MAX_FORMAT_RETRIES = 2
 PLUGINS_DIR = os.path.join(HERE, "plugins")
 STATE_DIR = os.path.join(HERE, "state")
@@ -273,6 +276,17 @@ class Harness:
                 if self.shutdown_event.is_set():
                     return
                 prompt = context_mod.build_messages(self.session, self.plugins)
+                remaining = MAX_MODEL_TURNS - turn
+                if remaining <= 5:
+                    prompt.append({"role": "user", "content": (
+                        "HARNESS RUN BUDGET (metadata, not a new user request): "
+                        f"{remaining} model responses remain, including this one. "
+                        "The run will stop at the limit. Finish essential verification "
+                        "and send a user-facing reply through the originating messaging "
+                        "plugin now, stating completed work, results or artifact paths, "
+                        "and anything unfinished. Defer optional housekeeping. "
+                        "After delivery, end with non-empty plain text and no code block."
+                    )})
                 if self.debug:
                     print(f"\n[debug turn {turn}]\n{json.dumps(prompt, ensure_ascii=False)}\n[/debug]\n")
                 self.set_state("thinking")

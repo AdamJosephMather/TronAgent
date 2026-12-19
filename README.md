@@ -23,6 +23,7 @@ Create `tronsecrets.py` alongside `harness.py`:
 ```python
 OPENROUTER_API_KEY = "your-openrouter-api-key"
 MODEL = "your-model-id"
+MAX_MODEL_TURNS = 512  # Optional; defaults to 512 model responses per run.
 ```
 
 Choose a model available through OpenRouter. For image input, choose one that
@@ -85,7 +86,11 @@ Windows subprocess quoting, short code, and behavior checks after self-edits.
 Python runs have a 30-second default limit. A leading `TIME_LIMIT = 90` line
 changes that run's limit to 90 seconds. Each model response gets a fresh Python
 namespace, so use files for data that needs to survive between runs. A request
-can take up to 64 model turns before the harness stops it.
+can take up to 512 model turns by default before the harness stops it. Set the
+positive integer `MAX_MODEL_TURNS` in `tronsecrets.py` to change this limit, then
+restart Tron. During the last five
+turns, the harness warns the model to finish essential checks, deliver results
+(including unfinished work), and end the run before the cutoff.
 
 Despite its name, `sandbox.py` provides process isolation and a timeout, **not a
 security boundary**. Generated code can access files, launch programs, and use

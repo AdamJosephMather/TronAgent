@@ -29,6 +29,47 @@ def messaging_harness(tmp_path):
     return h
 
 
+def test_budget_warning_allows_delivery_before_cutoff(tmp_path, monkeypatch):
+    h = messaging_harness(tmp_path)
+    monkeypatch.setattr(harness, 'MAX_MODEL_TURNS', 7)
+    prompts = []
+
+    def complete(prompt):
+        prompts.append(prompt)
+        warning = prompt[-1]['content']
+        if '5 model responses remain' in warning:
+            return '```python\nterminal.say("Built the APK; optional cleanup remains.")\n```'
+        if not h.pending_replies:
+            return 'Finished.'
+        return '```python\nprint("working")\n```'
+
+    monkeypatch.setattr(llm, 'complete', complete)
+    h.run_model_turns()
+    assert len(prompts) == 4
+    assert 'HARNESS RUN BUDGET' not in prompts[1][-1]['content']
+    assert '5 model responses remain' in prompts[2][-1]['content']
+    assert not h.pending_replies
+    assert h.state == 'idle'
+
+
+def test_budget_warning_preserves_hard_limit(tmp_path, monkeypatch):
+    h = harness.Harness(str(tmp_path / 'session.jsonl'))
+    monkeypatch.setattr(harness, 'MAX_MODEL_TURNS', 2)
+    prompts = []
+
+    def complete(prompt):
+        prompts.append(prompt)
+        return '```python\nprint("working")\n```'
+
+    monkeypatch.setattr(llm, 'complete', complete)
+    monkeypatch.setattr(sandbox, 'run', lambda *a, **kw: result())
+    with pytest.raises(RuntimeError, match='Model turn limit'):
+        h.run_model_turns()
+    assert len(prompts) == 2
+    assert '1 model responses remain' in prompts[-1][-1]['content']
+    assert h.state == 'idle'
+
+
 def test_script_entry_point_defines_helpers_before_running(tmp_path, monkeypatch):
     stored = session.Session(str(tmp_path / "session.jsonl"))
     messages = queue.Queue()
