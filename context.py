@@ -99,8 +99,11 @@ def _system_prompt(plugins: dict) -> str:
 OUTPUT CONTRACT:
 - To act, reply with exactly one Markdown fenced ```python block containing executable Python.
   It is executed directly. Call the functions and plugin objects below inside that Python.
-- This is a text-only execution protocol. No native tools are registered. Never emit
-  tool-call markup (including DSML), XML, or JSON tool calls instead of a Python fence.
+- If execute_python is available, you may call it with raw Python in its code
+  argument instead of emitting a code block. Use one format per response.
+  Never write textual tool-call markup (DSML, XML, JSON) in your answer.
+  Native calls are stored as ordinary Python blocks; results arrive as harness
+  feedback, without tool-call IDs. Both formats use the same execution path.
 - To finish when no actions remain, reply with non-empty plain text and NO code block or tool call.
   Empty responses and empty Python blocks are errors, not completion signals.
   Text outside a Python block is never shown to the user; send user-facing replies via plugins.
@@ -201,7 +204,7 @@ def build_messages(session: Session, plugins: dict) -> list:
 
     The append-only conversation stays a stable prefix between executions.
     Compaction deliberately changes that prefix from the first evicted turn.
-    No native tools are registered, so execution feedback uses the user role.
+    Native calls are normalized to Python; execution feedback uses the user role.
     """
     active = session.active()
     messages = [{"role": "system", "content": _system_prompt(plugins)}]
@@ -235,6 +238,9 @@ def _conversation_message(msg: dict) -> dict:
             # New records retain the exact reply, including TIME_LIMIT. Older
             # logs only saved extracted code; reconstruct their Python fence.
             text = content.get("raw_response")
+            if isinstance(text, str) and text.lstrip().startswith('<｜DSML｜'):
+                # Legacy recovered calls: retain executed code, never replay DSML.
+                text = "```python\n" + content.get("python_code", "") + "\n```"
             if not isinstance(text, str):
                 text = "```python\n" + content.get("python_code", "") + "\n```"
         else:

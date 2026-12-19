@@ -292,6 +292,12 @@ class Harness:
                 self.set_state("thinking")
                 try:
                     raw = llm.complete(prompt)
+                except llm.InvalidResponseError as exc:
+                    format_failures += 1
+                    self.session.add("system", {"error": str(exc)})
+                    if format_failures > MAX_FORMAT_RETRIES:
+                        raise RuntimeError("Model repeatedly returned invalid native tool calls") from exc
+                    continue
                 except llm.IncompleteResponseError as exc:
                     format_failures += 1
                     self.session.add("system", {"error": str(exc)})
@@ -331,9 +337,10 @@ class Harness:
                     self.session.log_model_raw(raw)
                     format_failures += 1
                     error = (
-                        "Output format error: native tool-call markup is unsupported. "
+                        "Output format error: textual tool-call markup is unsupported. "
                         "Nothing in that response was executed. Reissue the intended action "
-                        "as exactly one Markdown fenced ```python block. Call plugin methods "
+                        "as exactly one Markdown fenced ```python block or one native "
+                        "execute_python call if available. Call plugin methods "
                         "directly inside Python; do not emit DSML, XML, or JSON tool calls."
                     )
                     if format_failures > MAX_FORMAT_RETRIES:

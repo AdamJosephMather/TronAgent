@@ -24,6 +24,7 @@ Create `tronsecrets.py` alongside `harness.py`:
 OPENROUTER_API_KEY = "your-openrouter-api-key"
 MODEL = "your-model-id"
 MAX_MODEL_TURNS = 512  # Optional; defaults to 512 model responses per run.
+NATIVE_TOOL_CALLS = True  # Allow execute_python alongside ordinary code blocks.
 ```
 
 Choose a model available through OpenRouter. For image input, choose one that
@@ -55,7 +56,8 @@ repository's `.gitignore` excludes the secret files and runtime state.
 2. The harness gives it an immutable ID and appends it to `state/session.jsonl`.
 3. The prompt includes instructions, plugin method signatures, active messages,
    images, and a rough token/cost estimate.
-4. The model returns a fenced Python block. The harness executes it in a fresh
+4. The model returns a fenced Python block or a native `execute_python` call.
+   Native calls are converted to fenced Python. The harness executes it in a fresh
    subprocess and records its output or exception.
 5. The model sees the result on its next turn. Non-empty plain text without a code block
    ends the turn; user-facing replies must go through a plugin such as
@@ -64,10 +66,13 @@ repository's `.gitignore` excludes the secret files and runtime state.
 Empty responses, empty Python blocks, and unsupported tool-call markup trigger
 up to two consecutive format retries. If those retries fail, Tron records an
 error and stops the turn instead of treating the response as completion.
-One complete DSML `python` or `python_code` call containing a single non-empty,
-syntactically valid fenced Python block is recovered automatically. The original
-response is retained in the session log. Incomplete or ambiguous wrappers still
-require a corrected response.
+Native calls use the API's structured `tool_calls` field, never parsed DSML text.
+`execute_python` takes one JSON argument, `code`, containing raw Python. One call
+is allowed per response; mixing a call with a code block is rejected before any
+execution. Both paths store ordinary Python blocks and execution feedback in
+conversation history, so compaction cannot leave orphaned tool-call IDs. Original
+provider tool fields remain in `state/llm_responses.jsonl` for diagnosis. Textual
+DSML/XML wrappers are rejected and retried rather than repaired.
 
 Fences must open and close on their own lines. Inline backticks inside Python
 strings are safe. Multiple blocks and unclosed Python fences are rejected before
@@ -227,6 +232,8 @@ context.
 | Setting | Location | Default / effect |
 | --- | --- | --- |
 | `MODEL` | `tronsecrets.py` | Model ID used for completions. |
+| `MAX_MODEL_TURNS` | `tronsecrets.py` | `512` model responses per run. |
+| `NATIVE_TOOL_CALLS` | `tronsecrets.py` | `True`; set `False` for models without native tool support. Code blocks work in either mode. Restart after changes. |
 | `TRON_LLM_TIMEOUT` | Environment | `180` seconds per API request. |
 | `TRON_LLM_MAX_RETRIES` | Environment | `2` SDK retries. |
 | `TRON_DEBUG` | Environment | Set to `1` to print prompts and responses. |

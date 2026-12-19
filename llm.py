@@ -10,6 +10,24 @@ import tronsecrets
 
 BASE_URL = "https://openrouter.ai/api/v1"
 MODEL = tronsecrets.MODEL
+NATIVE_TOOL_CALLS = getattr(tronsecrets, "NATIVE_TOOL_CALLS", True)
+PYTHON_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "execute_python",
+        "description": "Execute Python in Tron's subprocess with plugin proxies. Supply raw Python, without Markdown fences. A leading TIME_LIMIT = n is supported.",
+        "parameters": {
+            "type": "object",
+            "properties": {"code": {"type": "string"}},
+            "required": ["code"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+class InvalidResponseError(ValueError):
+    """A native call was malformed or ambiguous; nothing may execute."""
 
 
 class IncompleteResponseError(RuntimeError):
@@ -29,8 +47,10 @@ def _create_completion(client, messages):
     last = None
     for kw in attempts:
         try:
+            tool_options = ({"tools": [PYTHON_TOOL], "tool_choice": "auto",
+                             "parallel_tool_calls": False} if NATIVE_TOOL_CALLS else {})
             return client.chat.completions.create(
-                model=MODEL, messages=messages, **kw)
+                model=MODEL, messages=messages, **tool_options, **kw)
         except Exception as e:
             low = str(e).lower()
             if (kw and any(k in low for k in ('max_tokens', 'max_completion_tokens'))
@@ -118,8 +138,44 @@ def _log_response(response, messages, elapsed):
         print(f"[llm] could not write response diagnostics: {exc}", file=sys.stderr)
 
 
+def _response_text(message):
+    """Normalize native calls to text before they enter execution or history."""
+    import sandbox
+    calls = getattr(message, 'tool_calls', None) or []
+    text = message.content or ""
+    if not calls:
+        return text
+    error = (
+        "Invalid native tool call. Nothing in that response was executed. "
+        "Use either one execute_python call with a non-empty code string, or "
+        "one fenced Python block; do not combine executable formats."
+    )
+    if len(calls) != 1 or not NATIVE_TOOL_CALLS:
+        raise InvalidResponseError(error)
+    call = calls[0]
+    fn = getattr(call, 'function', None)
+    if getattr(call, 'type', None) != 'function' or getattr(fn, 'name', None) != 'execute_python':
+        raise InvalidResponseError(error)
+    try:
+        args = json.loads(fn.arguments)
+        if not isinstance(args, dict) or set(args) != {'code'}:
+            raise ValueError('unexpected arguments')
+        code = args['code']
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError('empty code')
+        # Accompanying prose is harmless; two executable outputs are ambiguous.
+        if sandbox.extract_python(text) is not None or sandbox.has_tool_call_markup(text):
+            raise ValueError('mixed executable formats')
+        block = '```python\n' + code.strip() + '\n```'
+        if sandbox.extract_python(block) != code.strip():
+            raise ValueError('embedded fences')
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise InvalidResponseError(error) from exc
+    return block
+
+
 def complete(prompt) -> str:
-    """Send the full prompt, return the raw model response text.
+    """Send the full prompt, return text or a native call normalized to Python.
 
     prompt is normally a chat messages list from context.build_messages(),
     with instructions in the system role. Plain strings and content-parts
@@ -146,6 +202,6 @@ def complete(prompt) -> str:
             "Provider finish_reason=length: response was truncated. Nothing in that "
             "response was executed. Retry with shorter Python and smaller strings; "
             "split unfinished work across complete blocks.")
-    return resp.choices[0].message.content or ""
+    return _response_text(resp.choices[0].message)
 def estimate_cost_usd(prompt_tokens: int, output_tokens: int = 0) -> float:
     return (prompt_tokens / 1e6) * INPUT_COST_PER_MTOK + (output_tokens / 1e6) * OUTPUT_COST_PER_MTOK

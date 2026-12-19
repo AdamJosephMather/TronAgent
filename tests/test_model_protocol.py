@@ -30,9 +30,10 @@ def wrapped(code, parameter=True):
 
 @pytest.mark.parametrize('parameter', [True, False])
 @pytest.mark.parametrize('spacing', ['', ' ', '\t'])
-def test_recovers_single_complete_python_call(parameter, spacing):
+def test_textual_wrappers_are_no_longer_recovered(parameter, spacing):
     raw = wrapped('print(42)', parameter).replace('DSML｜', 'DSML｜' + spacing)
-    assert sandbox.extract_python(raw) == 'print(42)'
+    with pytest.raises(sandbox.CodeFormatError):
+        sandbox.extract_python(raw)
 
 
 @pytest.mark.parametrize('raw', [
@@ -54,21 +55,18 @@ def test_markup_in_python_string_is_preserved():
     assert sandbox.extract_python('```python\n' + code + '\n```') == code
 
 
-def test_recovered_wrapper_executes_once_and_retains_raw_response(tmp_path, monkeypatch):
-    h = harness.Harness(str(tmp_path / 'session.jsonl'))
-    raw = wrapped('print(42)')
-    responses = iter([raw, 'Finished.'])
-    executed = []
-    monkeypatch.setattr(llm, 'complete', lambda prompt: next(responses))
+def test_duplicate_parameter_tags_are_rejected():
+    raw = wrapped('print(42)').replace(
+        '<｜DSML｜parameter name="code" string="true">',
+        '<｜DSML｜parameter name="code"><｜DSML｜parameter name="code">')
+    with pytest.raises(sandbox.CodeFormatError):
+        sandbox.extract_python(raw)
 
-    def run(code, *args, **kwargs):
-        executed.append(code)
-        return {'output': '42', 'error': None, 'hit_time_limit': False}
 
-    monkeypatch.setattr(sandbox, 'run', run)
-    h.run_model_turns()
-    assert executed == ['print(42)']
-    assert h.session.active()[0]['content']['raw_response'] == raw
+def test_legacy_malformed_wrapper_history_uses_stored_executed_code():
+    s = Session()
+    s.add('model', {'python_code': 'print(42)', 'raw_response': '<｜DSML｜ calls>broken'})
+    assert context.build_messages(s, {})[1]['content'] == '```python\nprint(42)\n```'
 
 
 def test_api_receives_system_role_and_images(monkeypatch, tmp_path):
@@ -92,7 +90,7 @@ def test_api_receives_system_role_and_images(monkeypatch, tmp_path):
     system, user, index = captured["messages"]
     assert system["role"] == "system"
     assert "OUTPUT CONTRACT" in system["content"]
-    assert "No native tools are registered" in system["content"]
+    assert "execute_python" in system["content"]
     assert user["role"] == "user"
     assert "look here" in context.prompt_text(user["content"])
     assert any(part["type"] == "image_url" for part in user["content"])
