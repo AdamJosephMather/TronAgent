@@ -46,12 +46,14 @@ def _annotate_truncation(err):
 
 
 def _only_compaction(code):
-    """Recognize standalone done_with(literal_ids) calls without other work."""
+    """Recognize standalone done_with(literal_ids, literal_note) calls without other work."""
     def is_compaction(call):
         if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-                and call.func.id == 'done_with' and not call.keywords):
+                and call.func.id == 'done_with'):
             return False
-        for arg in call.args:
+        if not all(kw.arg == 'note' for kw in call.keywords):
+            return False
+        for arg in list(call.args) + [kw.value for kw in call.keywords]:
             ast.literal_eval(arg)
         return True
 
