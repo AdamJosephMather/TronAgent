@@ -121,10 +121,10 @@ class Session:
                 unknown.append(i)
             else:
                 self._evicted.add(i)
-                self._append({"t": "evict", "ids": [i]})
                 evicted.append(i)
         note_id = None
         if evicted:
+            self._append({"t": "evict", "ids": evicted})
             note_id = self.add("compaction", {"note": note, "evicted_ids": evicted})
         return evicted, unknown, note_id
 
